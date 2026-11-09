@@ -201,6 +201,8 @@ fun toolDispatcher(
     miniapps: com.wangzan101.mika.core.miniapp.MiniAppPort? = null,
     /** 下载别人分享的技能;给了才提供 skill_import。 */
     skillFetch: com.wangzan101.mika.core.learn.skills.SkillFetch? = null,
+    /** 存在本机的密钥;给了才提供 secret_save / secret_status / secret_delete,run_bundled_script 的 secretEnv 也靠它取值。 */
+    secrets: com.wangzan101.mika.core.secret.SecretBook? = null,
 ): ToolDispatcher {
     val attendedUi = runSpec.provenance.origin == RunOrigin.Ui && runSpec.provenance.attendance != Attendance.Unattended
     val helper = deviceFiles?.takeIf { attendedUi && (runSpec.capabilities == null || DEVICE_FILES in runSpec.capabilities) }
@@ -211,7 +213,8 @@ fun toolDispatcher(
     }?.let { com.wangzan101.mika.core.cap.sandbox.WorkspaceScreenshots(it, workspace) }
     val config = ToolConfig(visionEnabled, skills, recordFrames, vision, inlineScreen, adaptiveVision, memory, profile, utterances, conversationId,
         imageOps, scheduleTrigger, scheduleAdmin, runSpec, childHost, userScreens, personalSkills, selfConfig, runRecords, webSearch, self, selfOperate,
-        screenshotStore?.let { store -> { path, png -> store.save(path, png) } }, taskMemory = taskMemory, notices = notices, skillFetch = skillFetch)
+        screenshotStore?.let { store -> { path, png -> store.save(path, png) } }, taskMemory = taskMemory, notices = notices, skillFetch = skillFetch,
+        secrets = secrets)
     val providers: List<CapabilityProvider> = listOf(
         object : CapabilityProvider {
             override val id = PHONE

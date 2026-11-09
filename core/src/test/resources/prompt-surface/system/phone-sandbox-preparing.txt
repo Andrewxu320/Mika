@@ -476,7 +476,7 @@ phone_show_alarms #e751fa4ec7c8
 phone_add_calendar_event #b888e527321e
 phone_calendar_bulk_insert #ae1734f60217
 run_command #5ec0f8cd5409
-run_bundled_script #6fc6cb7ddb4d
+run_bundled_script #8b92718d3d97
 read_file #5448e49d3b19
 write_file #322acd96b1be
 edit_file #879f748ebc84

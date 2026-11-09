@@ -242,6 +242,8 @@ internal suspend fun TaskRun.assembleTools(a: RunAssembly, m: RunModels, ph: Run
         selfOperate = selfPort?.takeIf { FeatureFlags.get(service).selfOperate() },
         pluginTools = pluginTools, pluginScriptRunner = pluginRunner,
         pluginArgsDir = java.io.File(service.cacheDir, "plugin-args"),
+        // 存下的密钥:secret_* 三个工具,以及 run_bundled_script 的 secretEnv
+        secrets = (service.application as MikaApp).secrets,
         miniapps = miniApps)
     dispatcher = tools
     tools.manualControl = manualControl

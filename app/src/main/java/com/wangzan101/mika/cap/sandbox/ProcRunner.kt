@@ -62,7 +62,10 @@ object ProcRunner {
         addAll(command)
     }
 
-    /** 环境先清空,只给这些;桥没开时不给 MIKA_BRIDGE / MIKA_TOKEN。[pty] 时给终端用的 TERM 和空历史文件。 */
+    /**
+     * 环境先清空,只给这些;桥没开时不给 MIKA_BRIDGE / MIKA_TOKEN。[pty] 时给终端用的 TERM 和空历史文件。
+     * [extra]:存下的密钥等只给这一次进程的变量;由调用方从加密存储取出,不进命令行、不进结果。
+     */
     fun env(
         dirs: SandboxDirs, bridgeName: String?, token: String?, conversationId: String,
         /** 容器的网络代理;空串表示不用(见 NetProxyStore)。不允许联网时调用方给空串。 */
