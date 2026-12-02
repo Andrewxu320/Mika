@@ -1,13 +1,14 @@
 package com.wangzan101.mika.cap.phone.a11y
 
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import com.wangzan101.mika.core.cap.phone.WheelDrags
 import com.wangzan101.mika.core.cap.phone.WheelMath
 import com.wangzan101.mika.core.cap.phone.WheelSteps
-import com.wangzan101.mika.core.uistate.VisibleTextLine
-import com.wangzan101.mika.core.uistate.WheelOutcome
+import com.wangzan101.mika.core.screen.uistate.VisibleTextLine
+import com.wangzan101.mika.core.screen.uistate.WheelOutcome
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -244,7 +245,8 @@ internal class WheelDriver(
     /** 一项的名字;系统单独报的状态(stateDescription,如「已选中」)若被拼进了名字,先拿掉。太长的不算一项。 */
     private fun itemLabel(n: AccessibilityNodeInfo): String? {
         var label = ScreenReader.ownLabel(n) ?: return null
-        val state = n.stateDescription?.toString()?.trim()
+        // stateDescription 是安卓 11 起才有的;更早的系统没有单独报的状态。
+        val state = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) n.stateDescription?.toString()?.trim() else null
         if (!state.isNullOrEmpty() && label != state && label.contains(state)) {
             label = label.replace(state, "").trim { it.isWhitespace() || !it.isLetterOrDigit() }.ifEmpty { label }
         }
@@ -259,24 +261,11 @@ internal class WheelDriver(
      */
     private fun scrollableWheel(start: AccessibilityNodeInfo, startBox: Rect): AccessibilityNodeInfo? {
         if (scrollable(start)) return start
-        val r = Rect()
-        var p = start.parent
-        var depth = 0
-        while (p != null && depth++ < MAX_UP) {
-            if (scrollable(p)) {
-                p.getBoundsInScreen(r)
-                return p.takeIf { r.centerX() in startBox.left..startBox.right }
-            }
-            p = p.parent
+        start.ancestors(MAX_UP).firstOrNull(::scrollable)?.let { p ->
+            val r = Rect().also(p::getBoundsInScreen)
+            return p.takeIf { r.centerX() in startBox.left..startBox.right }
         }
-        val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(start) }
-        var visited = 0
-        while (queue.isNotEmpty() && visited++ < 60) {
-            val c = queue.removeFirst()
-            if (scrollable(c)) return c
-            for (i in 0 until c.childCount) c.getChild(i)?.let(queue::add)
-        }
-        return null
+        return start.breadthFirst(MAX_WHEEL_SEARCH).firstOrNull(::scrollable)
     }
 
     /**
@@ -295,15 +284,12 @@ internal class WheelDriver(
             if (treeItems(own).size >= 2) return own
         }
         var best: Column? = null
-        var p = start.parent
-        var depth = 0
-        while (p != null && depth++ < MAX_UP) {
+        for (p in start.ancestors(MAX_UP)) {
             val box = Rect().also(p::getBoundsInScreen)
             val c = Column(p, box, startBox.left, startBox.right, startBox.centerY(), ownHeight)
             val n = treeItems(c).size
             if (n >= 3) return c
             if (n >= 2 && best == null) best = c
-            p = p.parent
         }
         return best ?: Column(start, Rect(startBox), startBox.left, startBox.right, startBox.centerY(), ownHeight)
     }
@@ -332,6 +318,8 @@ internal class WheelDriver(
     private companion object {
         const val MAX_STEPS = 80
         const val MAX_UP = 5
+        /** 往下找能滚的滚轮最多看这么多个节点。 */
+        const val MAX_WHEEL_SEARCH = 60
         const val MAX_DOWN = 4
         /** 一项的名字常带着状态词(「已选中，21」「Selected, 21」),放宽一些。 */
         const val MAX_ITEM_CHARS = 24

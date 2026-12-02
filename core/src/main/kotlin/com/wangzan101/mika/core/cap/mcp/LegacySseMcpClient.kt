@@ -52,7 +52,7 @@ class LegacySseMcpEndpoint private constructor(
     private val prompts: List<McpPromptDescriptor>,
     private val post: suspend (String) -> Response,
     val serverName: String?,
-    val instructions: String?,
+    override val instructions: String?,
 ) : McpEndpoint, Closeable {
 
     override fun tools(): List<McpToolDescriptor> = tools
@@ -149,8 +149,11 @@ class LegacySseMcpEndpoint private constructor(
                 .header("Accept", "text/event-stream")
                 .apply { headers.forEach { (k, v) -> if (!k.equals("Accept", true)) header(k, v) } }
                 .get().build()
-            val sseCall = client.newCall(request)
-            val response = sseCall.awaitStream()
+            // SSE 流一直开到 close();空闲多久都不算读超时,请求的超时由 timeoutSec 控制。
+            // 去掉读超时后,等响应头改由 timeoutSec 限时,服务端不回头时不会一直等
+            val sseCall = client.newBuilder().readTimeout(0, TimeUnit.SECONDS).build().newCall(request)
+            val response = withTimeoutOrNull(timeoutSec * 1000L) { sseCall.awaitStream() }
+                ?: throw McpClientException("legacy MCP SSE did not respond in time")
             if (response.code !in 200..299) {
                 response.close()
                 throw McpClientException("legacy MCP SSE returned HTTP ${response.code}")
@@ -169,7 +172,8 @@ class LegacySseMcpEndpoint private constructor(
                         .header("Content-Type", "application/json")
                         .header("Accept", "application/json, text/event-stream")
                     headers.forEach { (k, v) -> if (!k.equals("Content-Type", true) && !k.equals("Accept", true)) builder.header(k, v) }
-                    return client.newBuilder().callTimeout(timeoutSec.toLong(), TimeUnit.SECONDS).build()
+                    return client.newBuilder().callTimeout(timeoutSec.toLong(), TimeUnit.SECONDS)
+                        .readTimeout(timeoutSec.toLong(), TimeUnit.SECONDS).build()
                         .newCall(builder.post(text.toRequestBody(JSON_MEDIA)).build()).await(timeoutSec)
                 }
                 suspend fun request(method: String, params: JsonObject): JsonObject {
@@ -255,6 +259,8 @@ class LegacySseMcpEndpoint private constructor(
                     "endpoint" -> resolveEndpoint(base, payload)?.let { endpointUrl.complete(it) }
                     "message" -> {
                         val message = runCatching { json.parseToJsonElement(payload) as? JsonObject }.getOrNull() ?: return
+                        // 带 method 的是服务端发来的请求,id 可能和我们待回复的请求相同;既没有 result 也没有 error 的也不是回复
+                        if ("method" in message || ("result" !in message && "error" !in message)) return
                         val id = (message["id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: return
                         pending.remove(id)?.complete(message)
                     }

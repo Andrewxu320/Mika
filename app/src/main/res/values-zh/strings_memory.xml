@@ -25,9 +25,13 @@
     <string name="memory_use_sub">关掉后不读也不记</string>
     <string name="memory_auto">自动记住我说过的事</string>
     <string name="memory_auto_sub">任务结束后从你的原话里整理</string>
+    <string name="memory_infer">让 Mika 自己归纳着记</string>
+    <string name="memory_infer_sub">你让它记时,它自己归纳的也存,并标明不是你说的</string>
     <string name="memory_learn">从做过的事里学(技能和 App 知识)</string>
     <string name="memory_learn_sub">学到的技能和 App 知识要你收下才会用</string>
-    <string name="memory_clear_sub">删掉所有记忆和学到的技能</string>
+    <string name="memory_tasks">记住办过的任务</string>
+    <string name="memory_tasks_sub">每次任务结束记一条摘要，下次同类任务能查到</string>
+    <string name="memory_tasks_title">办过的任务</string>
     <string name="edit_it">改一改</string>
     <string name="unpin">取消置顶</string>
     <string name="pin">置顶</string>
@@ -56,6 +60,7 @@
     <string name="date_pattern_md">M 月 d 日</string>
     <string name="memory_said_via">你在 %1$s通过%2$s说:『%3$s』</string>
     <string name="memory_said">你在 %1$s说:『%2$s』</string>
+    <string name="memory_inferred">Mika 在 %1$s按你的要求归纳:『%2$s』</string>
     <string name="verify_returned">核查退回</string>
     <string name="skills_drafts">新技能草稿，收下后先试用</string>
     <string name="skills_accept_try">收下试用</string>
@@ -80,12 +85,14 @@
     <string name="skills_changed_lines">改了这几行:</string>
     <string name="skills_get">获取技能</string>
     <string name="skills_share">分享技能</string>
+    <string name="skills_edit_full">编辑全文</string>
     <string name="skills_import">导入技能</string>
-    <string name="skills_import_sub">粘贴别人分享的技能全文</string>
     <string name="skills_import_hint">会先放进「待确认」，你看过、收下后才会用。</string>
     <string name="skills_import_confirm">导入</string>
     <string name="skill_imported">已导入，到「待确认」里看看再收下。</string>
     <string name="skills_imported">导入的</string>
     <string name="skill_builtin_name">和内置技能重名了，改个名字再试。</string>
     <string name="skill_draft_pending">已经有一份同名草稿在等你确认，先处理那份。</string>
+    <string name="market_title">技能市场</string>
+    <string name="market_source">技能来源</string>
 </resources>

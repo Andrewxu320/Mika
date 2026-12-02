@@ -1,5 +1,6 @@
 package com.wangzan101.mika.core.agent
 
+import com.wangzan101.mika.core.model.TokenEstimate
 import com.wangzan101.mika.core.assembly.toolDispatcher
 import com.wangzan101.mika.core.cap.sandbox.CommandResult
 import com.wangzan101.mika.core.cap.sandbox.FakeSandbox
@@ -14,7 +15,7 @@ import com.wangzan101.mika.core.model.ResponsesModel
 import com.wangzan101.mika.core.testing.Screen
 import com.wangzan101.mika.core.testing.ScriptedScreen
 import com.wangzan101.mika.core.testing.label
-import com.wangzan101.mika.core.uistate.ScreenPort
+import com.wangzan101.mika.core.screen.uistate.ScreenPort
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -87,7 +88,8 @@ class PrefixStabilityAdaptersTest {
         )
         override val keys = setOf("instructions", "tools", "input")
         override val replay = "ENC"
-        override val compactions = listOf(12, 21, 30)
+        // 工具定义算进估算的上下文,沙箱一组展开后多了几个工具,压缩各提前两次
+        override val compactions = listOf(10, 19, 28)
         override fun zone0(body: JsonObject) = body["instructions"].toString() + body["tools"]
         override fun messages(body: JsonObject) = body["input"]!!.jsonArray.map { it.toString() }
         override fun tools(body: JsonObject) = body["tools"]!!.jsonArray.map { it.toString() to it.jsonObject.str("name")!! }
@@ -114,7 +116,7 @@ class PrefixStabilityAdaptersTest {
             AnthropicModel(url, "k", "m", Capabilities(true, vision, contextTokens, true), OkHttpClient(), reasoningEffort = "medium")
         override val keys = setOf("system", "tools", "messages")
         override val replay = "SIG"
-        override val compactions = listOf(12, 21, 30)
+        override val compactions = listOf(10, 19, 28)
         override fun zone0(body: JsonObject) = strip(body["system"]!!).toString() + strip(body["tools"]!!)
         override fun messages(body: JsonObject) = body["messages"]!!.jsonArray.map { strip(it).toString() }
         override fun tools(body: JsonObject) = body["tools"]!!.jsonArray.map { strip(it).toString() to it.jsonObject.str("name")!! }
@@ -157,7 +159,7 @@ class PrefixStabilityAdaptersTest {
         )
         override val keys = setOf("messages", "tools")
         override val replay = null
-        override val compactions = listOf(12, 21, 30)
+        override val compactions = listOf(10, 19, 28)
         override fun zone0(body: JsonObject) = strip(body["messages"]!!.jsonArray.first()).toString() + body["tools"]
         override fun messages(body: JsonObject) = body["messages"]!!.jsonArray.drop(1).map { plain(strip(it).jsonObject).toString() }
         override fun tools(body: JsonObject) =
@@ -229,7 +231,7 @@ class PrefixStabilityAdaptersTest {
     }
 
     private val entries = setOf(
-        "phone_launch_app", "phone_list_apps", "phone_set_alarm", "phone_set_timer", "phone_add_calendar_event", "phone_calendar_bulk_insert", "web_navigate", "web_read_page", "run_command",
+        "phone_system_command", "phone_launch_app", "phone_list_apps", "phone_set_alarm", "phone_set_timer", "phone_add_calendar_event", "phone_calendar_bulk_insert", "web_navigate", "web_read_page", "run_command",
     )
     private val markers = listOf(
         HistoryPruner.OMITTED, HistoryPruner.OMITTED_READ, HistoryPruner.olderImage(0).substringBefore(";"), HistoryPruner.OMITTED_IMAGE, ContextCompressor.HEADER,

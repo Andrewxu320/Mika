@@ -21,11 +21,14 @@ class StringResourcesTest {
         Other("values-ja", Locale.JAPANESE, setOf("other")),
         Other("values-ko", Locale.KOREAN, setOf("other")),
         Other("values-ar", Locale.forLanguageTag("ar"), setOf("zero", "one", "two", "few", "many", "other")),
+        Other("values-fa", Locale.forLanguageTag("fa"), setOf("one", "other")),
         Other("values-es", Locale.forLanguageTag("es"), setOf("one", "many", "other")),
         Other("values-pt", Locale.forLanguageTag("pt"), setOf("one", "many", "other")),
         Other("values-ru", Locale.forLanguageTag("ru"), setOf("one", "few", "many", "other")),
         // 印尼语的资源文件夹沿用安卓的旧语言代码 in
         Other("values-in", Locale.forLanguageTag("id"), setOf("other")),
+        Other("values-tr", Locale.forLanguageTag("tr"), setOf("one", "other")),
+        Other("values-vi", Locale.forLanguageTag("vi"), setOf("other")),
     )
 
     private val en = ResFileTexts.english
@@ -143,6 +146,8 @@ class StringResourcesTest {
         assertEquals(AppLanguage.English, of("fr-FR"))
         assertEquals(AppLanguage.Arabic, of("ar"))
         assertEquals(AppLanguage.Arabic, of("ar-MA"))
+        assertEquals(AppLanguage.Persian, of("fa-IR"))
+        assertEquals(AppLanguage.Vietnamese, of("vi-VN"))
         // 其他语言只看语言代码,地区不管
         assertEquals(AppLanguage.Japanese, of("ja-JP"))
         assertEquals(AppLanguage.Portuguese, of("pt-PT"))

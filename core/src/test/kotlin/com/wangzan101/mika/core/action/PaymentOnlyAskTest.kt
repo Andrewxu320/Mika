@@ -4,7 +4,7 @@ import com.wangzan101.mika.core.agent.AgentLoop
 import com.wangzan101.mika.core.agent.FakeModel
 import com.wangzan101.mika.core.agent.SpeedFlags
 import com.wangzan101.mika.core.agent.TaskState
-import com.wangzan101.mika.core.gate.ConfirmationGate
+import com.wangzan101.mika.core.safety.gate.ConfirmationGate
 import com.wangzan101.mika.core.model.ChatModel
 import com.wangzan101.mika.core.model.Message
 import com.wangzan101.mika.core.model.ModelReply
@@ -12,13 +12,13 @@ import com.wangzan101.mika.core.model.ToolSpec
 import com.wangzan101.mika.core.model.Part
 import com.wangzan101.mika.core.model.Role
 import com.wangzan101.mika.core.model.StopReason
-import com.wangzan101.mika.core.record.RunEvent
-import com.wangzan101.mika.core.record.RunSink
-import com.wangzan101.mika.core.uistate.ActionResult
-import com.wangzan101.mika.core.uistate.ScreenPort
-import com.wangzan101.mika.core.uistate.ScreenSnapshot
-import com.wangzan101.mika.core.uistate.UiElement
-import com.wangzan101.mika.core.uistate.WebInfo
+import com.wangzan101.mika.core.run.record.RunEvent
+import com.wangzan101.mika.core.run.record.RunSink
+import com.wangzan101.mika.core.screen.uistate.ActionResult
+import com.wangzan101.mika.core.screen.uistate.ScreenPort
+import com.wangzan101.mika.core.screen.uistate.ScreenSnapshot
+import com.wangzan101.mika.core.screen.uistate.UiElement
+import com.wangzan101.mika.core.screen.uistate.WebInfo
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -161,6 +161,30 @@ class PaymentOnlyAskTest {
         assertEquals(listOf("@e3"), s.taps)
         assertEquals("true", m.result(2).s("ok"))
         assertTrue(sink.all.none { it is RunEvent.Confirmation })
+    }
+
+    @Test fun browsingFinancialJobTitlesDoesNotRequirePaymentConfirmation() = runTest {
+        for (title in listOf("跨境支付产品经理", "付款专员", "转账会计", "结算会计")) {
+            val s = Chat(app = "com.example.jobs", page = applicationPage.map {
+                if (it.ref == "@e1") it.copy(name = title, role = "link") else it
+            })
+            val sink = Events()
+            val m = FakeModel(OBSERVE, tap("@e1"), FINISH)
+            loop(m, s, sink = sink).run("查看岗位详情")
+            assertEquals(title, listOf("@e1"), s.taps)
+            assertEquals("true", m.result(2).s("ok"))
+            assertTrue(sink.all.none { it is RunEvent.Confirmation })
+        }
+    }
+
+    @Test fun financialJobTitleAndSalaryDoNotTurnContactIntoPayment() = runTest {
+        val s = Chat(page = applicationPage.map {
+            if (it.ref == "@e1") it.copy(name = "跨境支付产品经理") else it
+        })
+        val m = FakeModel(OBSERVE, tap("@e3"), FINISH)
+        loop(m, s).run("t")
+        assertEquals(listOf("@e3"), s.taps)
+        assertEquals("true", m.result(2).s("ok"))
     }
 
     @Test fun donationStillRequiresUserTakeover() = runTest {

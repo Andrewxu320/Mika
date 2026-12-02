@@ -5,7 +5,7 @@ import com.wangzan101.mika.core.model.Message
 import com.wangzan101.mika.core.model.ModelReply
 import com.wangzan101.mika.core.model.Part
 import com.wangzan101.mika.core.model.ToolSpec
-import com.wangzan101.mika.core.record.RunEvent
+import com.wangzan101.mika.core.run.record.RunEvent
 import com.wangzan101.mika.core.testing.answerReply
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
@@ -47,6 +47,16 @@ class StopSummaryTest {
         assertTrue(facts, facts.contains("<acceptance>\n36 条日程都已保存\n</acceptance>"))
         assertTrue(facts, facts.contains("<progress>\n已加日程 · 12/36 · 第 12 条\n</progress>"))
         assertTrue(StopSummary.worthSaying(events.filterIsInstance<RunEvent.Criteria>(), null))
+    }
+
+    @Test fun multiGoalSummaryUsesConfirmationsEvenIfTheInitialMetricNeverChanged() {
+        val checkpoint = RunEvent.Criteria(1, listOf("地址", "店名", "推荐"), emptyList(),
+            progress = RunEvent.Progress("步骤完成", 0, 3), confirmedIds = setOf(1, 2))
+        val events = listOf(checkpoint)
+        val summary = StopSummary.plain("找咖啡馆", events, null)
+        val facts = StopSummary.facts("找咖啡馆", events, null)
+        assertTrue(summary, "已确认进度:目标 2/3" in summary && "0/3" !in summary)
+        assertTrue(facts, "<progress>\n目标 2/3\n</progress>" in facts && "0/3" !in facts)
     }
 
     @Test fun plainSummaryCountsBatchActionsAndNamesThem() {
@@ -141,5 +151,142 @@ class StopSummaryTest {
         assertTrue(text, text.contains("2. The user said: 看四个设置页; the user stopped this task partway; before the stop: 已经停下。看完了网络、蓝牙;显示、声音还没看。"))
         assertEquals(null, Conversation.stopSummary(old))
         assertEquals("已经停下。看完了网络、蓝牙;显示、声音还没看。", Conversation.stopSummary(stopped))
+    }
+
+    @Test fun stopSummarySupportsMultipleLanguagesWithoutBias() {
+        val enText = StopSummary.plain("Send messages to jobs", greeting, null, ::label, ::app, language = "en")
+        assertTrue(enText, enText.startsWith("Stopped. Actions before stop:"))
+        assertTrue(enText, enText.contains("Visited: jobs.example.com"))
+
+        val jaText = StopSummary.plain("メッセージを送信", greeting, null, ::label, ::app, language = "ja")
+        assertTrue(jaText, jaText.startsWith("停止しました。停止前:"))
+        assertTrue(jaText, jaText.contains("アクセス先: jobs.example.com"))
+
+        val esText = StopSummary.plain("Enviar mensajes", greeting, null, ::label, ::app, language = "es")
+        assertTrue(esText, esText.startsWith("Detenida. Antes de detener:"))
+        assertTrue(esText, esText.contains("Visitado: jobs.example.com"))
+    }
+
+    // 繁体界面:头尾和正文的标签都是繁体;运行记录里的字(工具说法、标题、用意)原样
+    @Test fun traditionalChinesePlainSummaryUsesTraditionalLabelsInTheBody() {
+        val text = StopSummary.plain("把推荐里的岗位都打个招呼", greeting, null, ::label, ::app, language = "zh-Hant")
+        assertEquals(
+            listOf(
+                "已經停下。停止前：",
+                "- 去過：jobs.example.com",
+                "- 看過：jobs.example.com的推荐职位",
+                "- 做過：打开网页",
+                "- 對外發出了 3 次(jobs.example.com):给张三的产品经理岗位打招呼、给李四的运营岗位打招呼、给王五的设计岗位打招呼",
+                "- 有 1 步沒成功",
+                "「把推荐里的岗位都打个招呼」還沒做完的部分沒有接著做。",
+            ).joinToString("\n"),
+            text,
+        )
+        // 简体的结果不变
+        val simplified = StopSummary.plain("把推荐里的岗位都打个招呼", greeting, null, ::label, ::app)
+        for (language in listOf("zh", "zh-Hans", "zh-CN")) {
+            assertEquals(language, simplified, StopSummary.plain("把推荐里的岗位都打个招呼", greeting, null, ::label, ::app, language = language))
+        }
+    }
+
+    @Test fun traditionalChinesePlainSummaryKeepsAcceptanceProgressOverflowAndDraftInTraditional() {
+        val events = ('a'..'e').mapIndexed { i, site -> act(i + 1, "web_open", "网站 $site.example.com") } +
+            RunEvent.Criteria(6, listOf("地址", "店名", "推荐"), emptyList(), confirmedIds = setOf(1, 2))
+        for (language in listOf("zh-Hant", "zh-TW", "zh-HK")) {
+            val text = StopSummary.plain("找咖啡馆", events, "网络页有 WLAN", ::label, ::app, language = language)
+            assertEquals(
+                language,
+                listOf(
+                    "已經停下。停止前：",
+                    "- 去過：a.example.com、b.example.com、c.example.com、d.example.com 等 5 處",
+                    "- 做過：打开网页 5 次",
+                    "- 驗收：地址；店名；推荐",
+                    "- 已確認進度：目標 2/3",
+                    "- 停下時正在寫：网络页有 WLAN",
+                    "「找咖啡馆」還沒做完的部分沒有接著做。",
+                ).joinToString("\n"),
+                text,
+            )
+        }
+        assertEquals(
+            listOf(
+                "已经停下,停止前做了这些:",
+                "- 去过:a.example.com、b.example.com、c.example.com、d.example.com 等 5 处",
+                "- 做过:打开网页 5 次",
+                "- 验收:地址；店名；推荐",
+                "- 已确认进度:目标 2/3",
+                "- 停下时正在写:网络页有 WLAN",
+                "「找咖啡馆」还没做完的部分没有接着做。",
+            ).joinToString("\n"),
+            StopSummary.plain("找咖啡馆", events, "网络页有 WLAN", ::label, ::app, language = "zh-Hans"),
+        )
+    }
+
+    @Test fun localizeCancelledHeaderHandlesSpacingAndFullWidthPunctuation() {
+        val expected = "Stopped. Actions before stop:\n- WhatsApp"
+        val rawHeaders = listOf(
+            "已经停下。停止前:\n- WhatsApp",
+            "已经停下。 停止前：\n- WhatsApp",
+            "已经停下， 停止前：\n- WhatsApp",
+            "已经停下,停止前做了这些:\n- WhatsApp",
+            "已经停下．　停止前：\n- WhatsApp",
+            "已經停下。停止前：\n- WhatsApp",
+            "已經停下，停止前做了這些：\n- WhatsApp",
+        )
+        for (raw in rawHeaders) assertEquals(raw, expected, StopSummary.localizeCancelledHeader(raw, "en"))
+        assertEquals("Stopped before starting any actions.", StopSummary.localizeCancelledHeader("已经停下，还没开始操作。", "en"))
+        assertEquals("Stopped before starting any actions.", StopSummary.localizeCancelledHeader("已经停下，　还没开始操作。", "en"))
+        assertEquals("Stopped before starting any actions.", StopSummary.localizeCancelledHeader("已經停下，還沒開始操作。", "en"))
+    }
+
+    @Test fun localizeCancelledHeaderIsIdempotentAndLeavesChineseUnchanged() {
+        val raw = "已经停下。 停止前：\n- WhatsApp"
+        val localized = StopSummary.localizeCancelledHeader(raw, "en")
+        assertEquals(localized, StopSummary.localizeCancelledHeader(localized, "en"))
+        for (language in listOf("zh-Hans", "zh-Hant")) {
+            assertEquals(raw, StopSummary.localizeCancelledHeader(raw, language))
+        }
+        val traditional = "已經停下，還沒開始操作。"
+        assertEquals(traditional, StopSummary.localizeCancelledHeader(traditional, "zh-Hant"))
+    }
+
+    @Test fun allLocalesLocalizeHeadersAndUnknownFallsBackToEnglish() {
+        val raw = "已经停下。停止前：\n- WhatsApp"
+        val expected = mapOf(
+            "en" to "Stopped. Actions before stop:",
+            "ja" to "停止しました。停止前:",
+            "ko" to "중지됨. 중지 전:",
+            "es" to "Detenida. Antes de detener:",
+            "pt" to "Parado. Antes de parar:",
+            "ru" to "Остановлено. До остановки:",
+            "ar" to "تم الإيقاف. قبل التوقف:",
+            "fa" to "متوقف شد. قبل از توقف:",
+            "tr" to "Durduruldu. Durdurulmadan önce:",
+            "id" to "Dihentikan. Sebelum berhenti:",
+            "in" to "Dihentikan. Sebelum berhenti:",
+            "vi" to "Stopped. Actions before stop:",
+            "unknown" to "Stopped. Actions before stop:",
+        )
+        for ((tag, header) in expected) {
+            assertEquals(tag, "$header\n- WhatsApp", StopSummary.localizeCancelledHeader(raw, tag))
+        }
+    }
+
+    @Test fun nullBlankAndSystemKeepChineseCompatibilityWithoutInference() = runTest {
+        val expectedFacts = StopSummary.facts("open WhatsApp", greeting, null, ::label, ::app, language = null)
+        val expectedPlain = StopSummary.plain("open WhatsApp", greeting, null, ::label, ::app, language = null)
+        for (language in listOf(null, "", "system")) {
+            val facts = StopSummary.facts("open WhatsApp", greeting, null, ::label, ::app, language = language)
+            val plain = StopSummary.plain("open WhatsApp", greeting, null, ::label, ::app, language = language)
+            assertEquals(expectedFacts, facts)
+            assertEquals(expectedPlain, plain)
+            assertTrue(facts, facts.contains("第 1 步"))
+            assertFalse(facts, facts.contains("Step 1"))
+            assertTrue(plain, plain.startsWith("已经停下,停止前做了这些:"))
+            val model = FakeModel(answerReply("summary"))
+            StopSummary(model, language = language).summarize("open WhatsApp", greeting, null, ::label, ::app)
+            assertTrue(model.system!!.contains("Always mirror the language of the user's prompt"))
+            assertFalse(model.system!!.contains("final replies in English."))
+        }
     }
 }

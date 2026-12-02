@@ -1,5 +1,7 @@
 package com.wangzan101.mika.core.model
 
+import com.wangzan101.mika.core.net.jsonObjectOrNull
+import com.wangzan101.mika.core.net.str
 import com.wangzan101.mika.core.net.ProxyFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -107,6 +109,8 @@ data class ModelEndpoint(val protocol: ModelProtocol, val baseUrl: String, val r
 enum class ListFailure(val text: String) {
     BadUrl("接口地址不对,要以 http:// 或 https:// 开头"),
     Auth("API Key 无效或没有权限"),
+    /** 粘贴进来的 Key 含有放不进 HTTP 头的字符。请求没有发出。 */
+    IllegalKey("API Key 含有无法使用的字符，请只粘贴密钥本身"),
     Quota("账户额度已用完"),
     RateLimited("请求太频繁,请稍后再试"),
     Network("连不上这个地址,请检查网络和接口地址"),
@@ -153,24 +157,42 @@ class ModelCatalog(private val http: OkHttpClient) {
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun openAiCompat(baseUrl: String, apiKey: String?, headers: Map<String, String> = emptyMap()): ModelListResult = run {
+        if (isCloudflareWorkersAi(baseUrl)) {
+            val cfResult = cloudflareWorkersAi(baseUrl, apiKey, headers)
+            if (cfResult is ModelListResult.Ok && cfResult.models.isNotEmpty()) {
+                return@run cfResult
+            }
+        }
         val url = endpoint(baseUrl, "/models") ?: return@run badUrl()
-        val req = Request.Builder().url(url).get().withHeaders(headers)
-            .apply { if (!apiKey.isNullOrEmpty()) header("Authorization", "Bearer $apiKey") }.build()
+        val req = buildRequest {
+            Request.Builder().url(url).get().withHeaders(headers)
+                .apply { if (!apiKey.isNullOrEmpty()) headerOrReject("Authorization", "Bearer $apiKey") }.build()
+        } ?: return@run illegalKey()
         val root = fetch(req).getOrElse { return@run it.asFailure() }
         val data = (root["data"] ?: root["models"]) as? JsonArray ?: return@run ModelListResult.Failed(ListFailure.BadResponse)
         ModelListResult.Ok(data.mapNotNull { (it as? JsonObject)?.let(::openAiModel) }.distinctBy { it.id })
     }
 
     suspend fun anthropic(baseUrl: String, apiKey: String, headers: Map<String, String> = emptyMap()): ModelListResult = run {
-        val base = endpoint(baseUrl, "/v1/models") ?: return@run badUrl()
+        val base = endpoint(baseUrl.trim().trimEnd('/').removeSuffix("/v1"), "/v1/models") ?: return@run badUrl()
         val all = mutableListOf<ListedModel>()
         var after: String? = null
+        // 有的中转网关不认 `limit` 或干脆没有列模型接口,回一个笼统的 400:先去掉参数再要一次,还是 400 就当不支持列模型,让用户手填
+        var limit = true
         repeat(MAX_PAGES) {
-            val url = base.newBuilder().addQueryParameter("limit", "1000")
+            val url = base.newBuilder().apply { if (limit) addQueryParameter("limit", "1000") }
                 .apply { if (after != null) addQueryParameter("after_id", after) }.build()
-            val req = Request.Builder().url(url).get().withHeaders(headers)
-                .header("x-api-key", apiKey).header("anthropic-version", "2023-06-01").build()
-            val root = fetch(req).getOrElse { return@run it.asFailure() }
+            val req = buildRequest {
+                Request.Builder().url(url).get().withHeaders(headers)
+                    .headerOrReject("x-api-key", apiKey).header("anthropic-version", "2023-06-01").build()
+            } ?: return@run illegalKey()
+            var page = fetch(req)
+            if (after == null && page.isBadRequest()) {
+                limit = false
+                page = fetch(req.newBuilder().url(url.newBuilder().removeAllQueryParameters("limit").build()).build())
+                if (page.isBadRequest()) return@run ModelListResult.Failed(ListFailure.NotSupported, page.exceptionOrNull()!!.asFailure().detail)
+            }
+            val root = page.getOrElse { return@run it.asFailure() }
             val data = root["data"] as? JsonArray ?: return@run ModelListResult.Failed(ListFailure.BadResponse)
             all += data.mapNotNull { (it as? JsonObject)?.let(::anthropicModel) }
             after = root.str("last_id")
@@ -180,13 +202,15 @@ class ModelCatalog(private val http: OkHttpClient) {
     }
 
     suspend fun gemini(baseUrl: String, apiKey: String, headers: Map<String, String> = emptyMap()): ModelListResult = run {
-        val base = endpoint(baseUrl, "/v1beta/models") ?: return@run badUrl()
+        val base = endpoint(baseUrl.trim().trimEnd('/').removeSuffix("/v1beta"), "/v1beta/models") ?: return@run badUrl()
         val all = mutableListOf<ListedModel>()
         var token: String? = null
         repeat(MAX_PAGES) {
             val url = base.newBuilder().addQueryParameter("pageSize", "1000")
                 .apply { if (token != null) addQueryParameter("pageToken", token) }.build()
-            val req = Request.Builder().url(url).get().withHeaders(headers).header("x-goog-api-key", apiKey).build()
+            val req = buildRequest {
+                Request.Builder().url(url).get().withHeaders(headers).headerOrReject("x-goog-api-key", apiKey).build()
+            } ?: return@run illegalKey()
             val root = fetch(req).getOrElse { return@run it.asFailure() }
             val data = root["models"] as? JsonArray ?: JsonArray(emptyList())
             all += data.mapNotNull { (it as? JsonObject)?.let(::geminiModel) }
@@ -210,7 +234,9 @@ class ModelCatalog(private val http: OkHttpClient) {
         val caps = o["capabilities"] as? JsonObject
         val modalIn = ((o.obj("modalities")?.get("input") ?: o["input_modalities"]) as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-        val reasoningLevels = (o["supported_reasoning_levels"] ?: caps?.obj("reasoning")?.get("effort")) as? JsonArray
+        // DeepSeek 的列表写在 `effort.supported_levels`(另有 `default_level`,这里不用)
+        val reasoningLevels = (o["supported_reasoning_levels"] ?: caps?.obj("reasoning")?.get("effort")
+            ?: o.obj("effort")?.get("supported_levels")) as? JsonArray
         val efforts = reasoningLevels?.mapNotNull { level ->
             (((level as? JsonObject)?.get("effort") ?: level) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
                 ?.trim()?.takeIf { it.isNotEmpty() }
@@ -296,7 +322,68 @@ class ModelCatalog(private val http: OkHttpClient) {
         )
     }
 
+    private fun isCloudflareWorkersAi(baseUrl: String): Boolean {
+        val trimmed = baseUrl.trim()
+        return trimmed.contains("/accounts/", ignoreCase = true) &&
+            (trimmed.contains("api.cloudflare.com", ignoreCase = true) || trimmed.contains("/ai", ignoreCase = true))
+    }
+
+    private suspend fun cloudflareWorkersAi(baseUrl: String, apiKey: String?, headers: Map<String, String>): ModelListResult = run {
+        val trimmed = baseUrl.trim().trimEnd('/')
+        val searchUrl = trimmed.removeSuffix("/v1").trimEnd('/') + "/models/search?task=Text%20Generation"
+        val url = searchUrl.toHttpUrlOrNull() ?: return@run badUrl()
+        val req = buildRequest {
+            Request.Builder().url(url).get().withHeaders(headers)
+                .apply { if (!apiKey.isNullOrEmpty()) headerOrReject("Authorization", "Bearer $apiKey") }.build()
+        } ?: return@run illegalKey()
+        val root = fetch(req).getOrElse { return@run it.asFailure() }
+        val result = root["result"] as? JsonArray ?: return@run ModelListResult.Failed(ListFailure.BadResponse)
+        val models = result.mapNotNull { (it as? JsonObject)?.let(::cloudflareModel) }
+            .sortedWith(compareByDescending<ListedModel> { it.toolCalls == true }.thenBy { it.id })
+            .distinctBy { it.id }
+        ModelListResult.Ok(models)
+    }
+
+    private fun cloudflareModel(o: JsonObject): ListedModel? {
+        val id = (o.str("name") ?: o.str("id"))?.takeIf { it.isNotBlank() } ?: return null
+        val props = (o["properties"] as? JsonArray)?.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val pid = obj.str("property_id") ?: return@mapNotNull null
+            pid to obj["value"]
+        }?.toMap().orEmpty()
+
+        if (props.containsKey("planned_deprecation_date")) return null
+
+        fun propStr(pid: String): String? = (props[pid] as? JsonPrimitive)?.contentOrNull
+        fun propBool(pid: String): Boolean? = propStr(pid)?.toBooleanStrictOrNull()
+
+        val context = propStr("context_window")?.toIntOrNull()
+        val tools = propBool("function_calling")
+        val vision = propBool("vision")
+        val reasoning = propBool("reasoning")
+
+        val efforts = (props["reasoning_effort"] as? JsonObject)?.obj("value")?.let { effortObj ->
+            (effortObj["supported_efforts"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        }
+
+        return ListedModel(
+            id = id,
+            displayName = id.removePrefix("@cf/"),
+            toolCalls = tools,
+            vision = vision,
+            contextTokens = context,
+            reasoning = reasoning,
+            reasoningEfforts = efforts,
+            chat = true,
+        )
+    }
+
     private class Failure(val result: ModelListResult.Failed) : Exception(result.message)
+
+    /** 归不进已知原因的 400(见 [failureFor] 的最后一档)。 */
+    private fun Result<JsonObject>.isBadRequest(): Boolean = (exceptionOrNull() as? Failure)?.result?.let {
+        it.reason == ListFailure.BadResponse && (it.detail == "HTTP 400" || it.detail.startsWith("HTTP 400:"))
+    } == true
 
     private fun Throwable.asFailure(): ModelListResult.Failed =
         (this as? Failure)?.result ?: ModelListResult.Failed(ListFailure.Network)
@@ -310,27 +397,46 @@ class ModelCatalog(private val http: OkHttpClient) {
             return Result.failure(Failure(ModelListResult.Failed(ListFailure.of(e))))
         }
         if (raw.status !in 200..299) return Result.failure(Failure(failureFor(raw.status, raw.body)))
-        val root = try { json.parseToJsonElement(raw.body).jsonObject } catch (e: Exception) { null }
+        val root = json.jsonObjectOrNull(raw.body)
             ?: return Result.failure(Failure(ModelListResult.Failed(ListFailure.BadResponse)))
         return Result.success(root)
     }
 
     private fun failureFor(status: Int, body: String): ModelListResult.Failed = when {
-        status == 401 || status == 403 -> ModelListResult.Failed(ListFailure.Auth)
+        status == 401 -> ModelListResult.Failed(ListFailure.Auth)
+        // 403 带 insufficient_quota 是额度用尽,不是 Key 无效;和 [ModelHttp.openAiError] 保持同一顺序(额度先于 403)。
+        status == 402 || body.contains("insufficient_quota") -> ModelListResult.Failed(ListFailure.Quota)
         // Gemini 对无效 Key 回 400 INVALID_ARGUMENT,原因写在内容里
         status == 400 && (body.contains("API_KEY_INVALID") || body.contains("API key not valid")) -> ModelListResult.Failed(ListFailure.Auth)
-        status == 402 || body.contains("insufficient_quota") -> ModelListResult.Failed(ListFailure.Quota)
         status == 429 -> ModelListResult.Failed(ListFailure.RateLimited)
         status == 404 || status == 405 || status == 501 -> ModelListResult.Failed(ListFailure.NotSupported)
         status in 500..599 -> ModelListResult.Failed(ListFailure.Server, "HTTP $status")
-        else -> ModelListResult.Failed(ListFailure.BadResponse, "HTTP $status")
+        status == 403 -> ModelListResult.Failed(ListFailure.Auth)
+        // 归不进上面任何一种:带上服务端 JSON 里的原话;不是 JSON 的(反向代理的 HTML 页)只留状态码
+        else -> ModelListResult.Failed(
+            ListFailure.BadResponse,
+            "HTTP $status" + ModelAccessErrors.jsonDetail(body).let { if (it.isEmpty()) "" else ": $it" },
+        )
     }
 
     private fun badUrl() = ModelListResult.Failed(ListFailure.BadUrl)
 
+    private fun illegalKey() = ModelListResult.Failed(ListFailure.IllegalKey)
+
+    /**
+     * 构造请求。头值放不进 OkHttp 时返回 null,不让 [IllegalArgumentException] 逃出去
+     * (那条异常的消息里带着头的原文)。
+     */
+    private fun buildRequest(build: () -> Request): Request? = try {
+        build()
+    } catch (e: ModelError.IllegalHeader) {
+        null
+    } catch (e: IllegalArgumentException) {
+        null
+    }
+
     private fun endpoint(baseUrl: String, path: String) = (baseUrl.trim().trimEnd('/') + path).toHttpUrlOrNull()
 
-    private fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
     private fun JsonObject.obj(k: String): JsonObject? = this[k] as? JsonObject
     private fun JsonObject.bool(k: String): Boolean? = (this[k] as? JsonPrimitive)?.booleanOrNull
     private fun JsonObject.int(k: String): Int? = (this[k] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }

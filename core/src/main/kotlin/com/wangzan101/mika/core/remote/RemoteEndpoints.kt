@@ -7,7 +7,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.net.InetAddress
 
-/** HTTP 与 MCP 每次请求都从同一个已认证归属构造任务服务,避免某条协议路径绕过任务、文件或导出权限。 */
+/**
+ * HTTP 与 MCP 每次请求都从同一个已认证归属构造任务服务,避免某条协议路径绕过任务、文件或导出权限。
+ * 只读 Web 控制台([RemoteCompanion])与任务 API 并列,同样走这里的认证入口。
+ */
 class RemoteEndpoints(
     private val tasks: RemoteTasks,
     private val serverVersion: String,
@@ -15,7 +18,18 @@ class RemoteEndpoints(
     private val device: DeviceAccess? = null,
     private val history: RemoteHistory? = null,
     private val records: RunExportSource? = null,
+    private val calls: com.wangzan101.mika.core.calls.PhoneCallPort? = null,
+    private val companion: RemoteCompanion? = null,
+    /** 用户暂停了 Mika:MCP 与 CLI 接口共用这一个标记([refuseRemote])。 */
+    private val paused: com.wangzan101.mika.core.run.PauseFlag = com.wangzan101.mika.core.run.PauseFlag.Never,
+    /** 远程任务记录:电脑开的每个任务记一条(经哪条路、从哪来、要做什么)。 */
+    private val log: RemoteTaskLog? = null,
+    /** 小应用（设计稿 §13）：每次请求现取，总开关关着时给 null，mika_miniapp_* 工具就都不出现。 */
+    private val miniapps: () -> com.wangzan101.mika.core.miniapp.MiniAppPort? = { null },
+    /** 装一个 .mikaapp（和导入页同一条路）；为 null 时没有 mika_miniapp_import。 */
+    private val miniappInstall: (suspend (com.wangzan101.mika.core.miniapp.PackageContent) -> com.wangzan101.mika.core.miniapp.InstallResult)? = null,
 ) {
+    private val companionApi = companion?.let(::CompanionApi)
     private val clients = LinkedHashMap<String, Long>()
     private val mutable = MutableStateFlow(RemoteActivity())
     val activity = mutable.asStateFlow()
@@ -24,13 +38,16 @@ class RemoteEndpoints(
         // Relay adapters do not carry the phone's bearer token. They still get one isolated task namespace,
         // never the internal unscoped view and never local history.
         val owner = req.accessOwner ?: "relay"
-        val scopedTasks = tasks.scope(owner)
-        val service = RemoteTaskService(scopedTasks, records = records?.scope(owner))
-        val rpc = McpRpc(McpTaskTools(service, device.takeIf { deviceAccess }), serverVersion) { remote, name -> seen(remote, name) }
+        val scopedTasks = tasks.scope(owner).let { scoped ->
+            log?.let { RemoteTaskLog.origin(req).let { (via, from) -> LoggedRemoteTasks(scoped, it, via, from) } } ?: scoped
+        }
+        val service = RemoteTaskService(scopedTasks, records = records?.scope(owner), paused = paused)
+        val rpc = McpRpc(McpTaskTools(service, device.takeIf { deviceAccess }, calls.takeIf { deviceAccess }, miniapps(), miniappInstall), serverVersion) { remote, name -> seen(remote, name) }
         if (req.path == McpRpc.PATH) return rpc.handle(req)
         if (req.path == RemoteTaskApi.ROOT || req.path.startsWith("${RemoteTaskApi.ROOT}/")) {
             seen(req.remote, req.header("x-mika-client")?.take(64))
-            val api = RemoteTaskApi(service, serverVersion, device.takeIf { deviceAccess }, history.takeIf { historyAccess })
+            if (companionApi != null && CompanionApi.owns(req.path)) return companionApi.handle(req)
+            val api = RemoteTaskApi(service, serverVersion, device.takeIf { deviceAccess }, history.takeIf { historyAccess }, companion = companion != null)
             return api.handle(req)
         }
         return RemoteTaskApi.error(404, "not_found", "No such endpoint")

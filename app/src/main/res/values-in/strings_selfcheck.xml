@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="selfcheck_title">Pemeriksaan kompatibilitas</string>
-    <string name="selfcheck_row_sub">Lihat apa yang berfungsi di ponsel ini dan laporkan</string>
     <string name="selfcheck_intro">Sekitar 1 menit. Tidak menyentuh aplikasi lain Anda, tidak mengubah pengaturan, dan tidak memakai jaringan. Harap tetap di halaman ini selama berjalan.</string>
     <string name="selfcheck_start">Mulai</string>
     <string name="selfcheck_again">Jalankan lagi</string>
@@ -50,6 +49,7 @@
     <string name="selfcheck_advice_battery">Penggunaan baterai dibatasi, jadi Mika mungkin dihentikan di latar belakang. Anda bisa melonggarkannya di Pemulihan &amp; perbaikan.</string>
     <string name="selfcheck_advice_setup">Pembantu bawaan tidak berjalan. Selesaikan penyiapan di Pengaturan › Kontrol ponsel, lalu jalankan ini lagi.</string>
     <string name="selfcheck_advice_display">Layar virtual Mika gagal dibuat. Sambungkan ulang pembantu dan coba lagi; jika masih gagal, mohon laporkan.</string>
+    <string name="selfcheck_advice_root_helper">Pembantu Mika berjalan sebagai root, dan Android tidak mengizinkan root membuat layar virtual. Mulai Shizuku lewat debugging nirkabel, bukan root; atau di Mika setel Transport Shell ke Wireless debugging.</string>
     <string name="selfcheck_advice_focus">Layar virtual Mika tidak punya fokus sendiri, jadi layar Anda mungkin sesaat kehilangan fokus input saat Mika bekerja. Semuanya tetap berfungsi.</string>
     <string name="selfcheck_advice_launch">Sebuah halaman tidak terbuka di layar virtual Mika. Mohon laporkan.</string>
     <string name="selfcheck_advice_on_main">Pengaturan sistem terbuka di layar Anda, bukan di layar virtual Mika. Mohon laporkan.</string>
@@ -76,4 +76,18 @@
     <string name="selfcheck_target_input">Ketik di sini</string>
     <string name="selfcheck_target_tick">Centang %1$d</string>
     <string name="selfcheck_target_row">Baris %1$d</string>
+
+    <string name="selfcheck_screen_off_start">Uji saat layar mati</string>
+    <string name="selfcheck_screen_off_wait">Tekan tombol daya untuk mematikan layar dan mengunci ponsel dalam 45 detik. Kembali ke sini setelah pengujian untuk melihat hasilnya.</string>
+    <string name="selfcheck_screen_off_interrupted">Layar menyala, ponsel terbuka, atau tugas lain dimulai selama pengujian.</string>
+    <string name="selfcheck_screen_off_lock">Layar mati dan ponsel terkunci</string>
+    <string name="selfcheck_screen_off_capture">Tangkapan layar virtual</string>
+    <string name="selfcheck_screen_off_no_app_window">Aksesibilitas tidak melaporkan jendela aplikasi di layar virtual</string>
+    <string name="selfcheck_screen_off_no_root">Jendela aplikasi ditemukan tetapi akarnya tidak dapat dibaca</string>
+    <string name="selfcheck_screen_off_no_settings_window">Aksesibilitas tidak melaporkan jendela Pengaturan di layar virtual</string>
+    <string name="selfcheck_screen_off_no_elements">Jendela Pengaturan tidak memiliki elemen yang dapat dibaca</string>
+    <string name="selfcheck_screen_off_tree_readable">Pohon aksesibilitas Pengaturan dapat dibaca</string>
+    <string name="selfcheck_screen_off_no_frame">Tidak ada bingkai yang tiba dari layar virtual</string>
+    <string name="selfcheck_screen_off_black_frame">Bingkai layar virtual hitam</string>
+    <string name="selfcheck_screen_off_frame_readable">Bingkai layar virtual berisi konten yang terlihat</string>
 </resources>

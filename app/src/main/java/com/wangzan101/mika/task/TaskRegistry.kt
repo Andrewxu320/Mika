@@ -6,11 +6,11 @@ import com.wangzan101.mika.core.run.RunId
 import com.wangzan101.mika.core.run.RunPhase
 import com.wangzan101.mika.core.run.RunStore
 import com.wangzan101.mika.core.run.StoredRun
-import com.wangzan101.mika.core.uistate.AppWait
+import com.wangzan101.mika.core.screen.uistate.AppWait
 
 sealed interface StartResult<out R> {
     data class Started<R>(val run: R) : StartResult<R>
-    /** 超出并行上限,排在队里第 [position] 个。 */
+    /** 超出任务总数上限,排在队里第 [position] 个。 */
     data class Queued<R>(val run: R, val position: Int) : StartResult<R>
     /** 已登记过的渠道消息不再次执行，包括进程重启后服务端重投的消息。 */
     data object DuplicateChannelMessage : StartResult<Nothing>
@@ -21,7 +21,8 @@ sealed interface StartResult<out R> {
 }
 
 /**
- * 按对话索引的运行中任务、并行上限与跨任务的全局锁。上限为 1 时(开关关着)就是 M1 的一次一个。
+ * 按对话索引的运行中任务、任务总数上限、手机座位([seats])与跨任务的全局锁。
+ * [limit] 只是总数上限(宽的常量,见 [TaskCapacity]),同时操作手机的任务数由座位限制,聊天不受它影响。
  * [create] 在登记时建任务对象;R 在产品里是 [TaskRun],测试里换成普通对象。
  */
 class TaskCenter<R : Any>(
@@ -33,10 +34,17 @@ class TaskCenter<R : Any>(
     val resources: ResourceScheduler = ResourceScheduler(),
     /** 同对话下一件任务的持久队列;测试里换成内存实现。 */
     val followUps: FollowUpQueue = FollowUpQueue(),
+    /** 同工作区串行化使用的键;默认按对话各自隔离,传入工作区解析器后同项目对话会排队串行。 */
+    private val workspaceOf: (R) -> String = conversationOf,
+    private val resolveWorkspace: (String) -> String = { it },
+    /** 手机座位数,每次现读;在 [PhoneSeats] 的锁里调用,必须便宜、不拿别的锁。 */
+    seatCount: () -> Int = { 1 },
     private val create: (conversationId: String, goal: String) -> R,
 ) {
     private val running = mutableListOf<R>()
     private val queued = mutableListOf<R>()
+    /** 同时操作手机的名额,按任务编号([keyOf])占;任务收尾时在 [onEnded] 里放掉。 */
+    val seats = PhoneSeats(seatCount)
     /** 迁移中的调用方继续从这里拿资源，实际所有权归 [resources]。 */
     val clipLock get() = resources.clipboard
     val takeoverQueue get() = resources.takeoverQueue
@@ -52,16 +60,18 @@ class TaskCenter<R : Any>(
             followUps.remove(followUp.id)
             return StartResult.DuplicateFollowUp
         }
+        val workspace = resolveWorkspace(conversationId)
         val sameConversation = byConversation(conversationId) != null
         if (sameConversation && !queueInConversation) {
             // 点发送和任务收尾撞在一起:在同一个锁里放回队列,调用方据此知道下一件还排着
             followUp?.let { followUps.add(it) }
             return StartResult.AlreadyRunningInConversation
         }
+        val sameWorkspaceActive = runs().any { workspaceOf(it) == workspace }
         val run = create(conversationId, goal)
         val record = StoredRun(RunId(keyOf(run)), conversationId, goal, RunPhase.Preparing,
             channelPeer = channelPeer, channelMessageId = channelMessageId, followUpId = followUp?.id)
-        return if (!sameConversation && running.size < limit().max) {
+        return if (!sameConversation && !sameWorkspaceActive && running.size < limit().max) {
             store.save(record)
             running += run
             StartResult.Started(run)
@@ -79,6 +89,15 @@ class TaskCenter<R : Any>(
     @Synchronized fun isQueued(run: R): Boolean = queued.any { it === run }
     @Synchronized fun byConversation(id: String): R? = runs().firstOrNull { conversationOf(it) == id }
     @Synchronized fun byKey(key: String): R? = runs().firstOrNull { keyOf(it) == key }
+
+    /**
+     * 占着或等着手机座位的任务(不含 [ignore]);只聊天、没碰手机的不算。
+     * 锁序是 TaskCenter → [PhoneSeats],座位那边不回调这里。
+     */
+    @Synchronized fun phoneUsers(ignore: R? = null): List<R> {
+        val keys = seats.holders().toSet() + seats.waiting()
+        return runs().filter { it !== ignore && keyOf(it) in keys }
+    }
 
     /**
      * 任务 [owner] 要在自己的屏上开 [pkg]:没人占、自己占着、或占着的任务已经不在用它([stillUsed] 为假,
@@ -119,11 +138,16 @@ class TaskCenter<R : Any>(
         if (queued.removeAll { it === run }) return emptyList()
         running.removeAll { it === run }
         resources.releaseOwner(keyOf(run))
+        seats.release(keyOf(run))
         val started = mutableListOf<R>()
         while (queued.isNotEmpty() && running.size < limit().max) {
             val index = queued.indexOfFirst { candidate ->
-                running.none { conversationOf(it) == conversationOf(candidate) } &&
-                    queued.takeWhile { it !== candidate }.none { conversationOf(it) == conversationOf(candidate) }
+                val conv = conversationOf(candidate)
+                val ws = workspaceOf(candidate)
+                running.none { conversationOf(it) == conv || workspaceOf(it) == ws } &&
+                    queued.takeWhile { it !== candidate }.none {
+                        conversationOf(it) == conv || workspaceOf(it) == ws
+                    }
             }
             if (index < 0) break
             val next = queued.removeAt(index)
@@ -184,9 +208,6 @@ class TaskCenter<R : Any>(
 
     @Synchronized fun cancelFollowUp(id: String): Boolean = followUps.cancel(id) != null
 
-    @Synchronized fun dropFollowUps(conversationId: String) = followUps.dropConversation(conversationId)
-
-    @Synchronized fun hasFollowUps(conversationId: String): Boolean = followUps.contains(conversationId)
 }
 
 /** 迁移期旧名称，现有调用方和测试仍可逐步转到 TaskCenter。 */

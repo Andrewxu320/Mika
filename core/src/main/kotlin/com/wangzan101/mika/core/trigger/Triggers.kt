@@ -1,10 +1,16 @@
 package com.wangzan101.mika.core.trigger
 
+import com.wangzan101.mika.core.run.PauseFlag
 import kotlinx.serialization.Serializable
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/** 计划是谁建的:用户手动、模型(schedule_task)、外部脚本(broadcast);只影响展示,出事能追溯。 */
+@Serializable
+enum class TriggerSource { User, Model, External }
 
 @Serializable
 data class TriggerDefinition(
@@ -38,13 +44,41 @@ data class TriggerDefinition(
     val baselineAtMs: Long? = null,
     /** 上次因条件满足而派发动作的那次检查的计划时间,冷却从这里算。 */
     val lastFiredAtMs: Long? = null,
+    /** 多钟点计划；单钟点仍只用 calendarTime，主文件兼容旧版，完整列表由宿主存入扩展状态。 */
+    val calendarTimes: List<String> = emptyList(),
+    /** 计划是谁建的:用户手动 / 模型 / 外部脚本,只影响展示与追溯。 */
+    val source: TriggerSource = TriggerSource.Model,
+    /**
+     * 用户在计划编辑里预先同意这件计划拨打的唯一号码(规范写法,见 [normalizedCallNumber]);这件计划跑起来时拨它不再逐次确认,
+     * 拨别的号码照常要确认。只有用户在编辑界面能设;模型改了计划的目标或条件就清掉(见 ScheduleTask)。
+     */
+    val preauthorizedCallNumber: String? = null,
+    /** 模型任务允许执行的当地窗口；空表示随时执行。固定提醒和手动立即执行不受此限制。 */
+    val executionWindowZone: String? = null,
+    val executionWindows: List<ExecutionWindow> = emptyList(),
+    /** 小应用数据来源排上的计划(设计稿 §9.1):所属小应用的 id;普通计划为 null。 */
+    val miniappId: String? = null,
+    /** 同上:那条数据来源的 id。 */
+    val miniappFeed: String? = null,
 ) {
     init {
         require(id.isNotBlank() && threadId.isNotBlank() && goal.isNotBlank())
         require(nextAtMs >= 0 && (intervalMs == null || intervalMs > 0))
         require(calendarTime == null || (intervalMs == null && calendarZone != null && calendarDays.all { it in 1..7 }))
         require(cooldownMs == null || cooldownMs > 0)
+        require(calendarTimes.isEmpty() || (calendarTime == calendarTimes.first() &&
+            calendarTimes == normalizedCalendarTimes(calendarTimes)))
+        require(executionWindows.isEmpty() || (executionWindowZone != null &&
+            runCatching { ZoneId.of(executionWindowZone) }.isSuccess && executionWindows.all(::isValidExecutionWindow)))
+        require(executionWindows.isNotEmpty() || executionWindowZone == null)
     }
+
+    fun calendarClocks(): List<String> = calendarTimes.ifEmpty { listOfNotNull(calendarTime) }
+
+    /** 到点后的实际可执行时间；提醒不消耗模型，不被低价窗口推迟。 */
+    fun executionAtOrAfter(atMs: Long): Long =
+        if (executionWindows.isEmpty() || reminderText != null) atMs
+        else nextExecutionWindowAt(executionWindows, executionWindowZone!!, atMs)
 }
 
 @Serializable
@@ -62,6 +96,23 @@ data class TriggerWindow(
     val key get() = "$triggerId:$dueAtMs"
 }
 
+/**
+ * 这个计划在 [currentKey] 这一次之前已经接连失败了几次:从紧挨着的上一次往前数失败的,遇到送达了的或结果不明的就停;
+ * 条件没满足而跳过的、还没出结果的不算数,也不打断。认不出 [currentKey] 时为 0。
+ */
+fun failureStreakBefore(windows: List<TriggerWindow>, currentKey: String): Int {
+    val current = windows.firstOrNull { it.key == currentKey } ?: return 0
+    var streak = 0
+    for (w in windows.filter { it.triggerId == current.triggerId && it.dueAtMs < current.dueAtMs }.sortedByDescending { it.dueAtMs }) {
+        when (w.state) {
+            TriggerWindowState.Failed -> streak++
+            TriggerWindowState.Delivered, TriggerWindowState.Unknown -> return streak
+            else -> Unit
+        }
+    }
+    return streak
+}
+
 /** claimDue 必须把下次时间与待处理账本一起写入，返回后才可派发。 */
 interface TriggerStore {
     fun upsert(trigger: TriggerDefinition)
@@ -77,7 +128,14 @@ interface TriggerStore {
     fun remove(id: String)
 }
 
-@Serializable data class TriggerSnapshot(val triggers: List<TriggerDefinition>, val windows: List<TriggerWindow>)
+@Serializable
+data class TriggerSnapshot(val triggers: List<TriggerDefinition>, val windows: List<TriggerWindow>) {
+    fun recentWindows(triggerId: String, limit: Int): List<TriggerWindow> = windows.asSequence()
+        .filter { it.triggerId == triggerId }
+        .sortedWith(compareByDescending<TriggerWindow> { it.claimedAtMs }.thenByDescending { it.dueAtMs })
+        .take(limit)
+        .toList()
+}
 
 /** 纯内存实现，文件实现沿用相同的状态转换。 */
 class MemoryTriggerStore(initial: TriggerSnapshot = TriggerSnapshot(emptyList(), emptyList())) : TriggerStore {
@@ -125,7 +183,7 @@ class MemoryTriggerStore(initial: TriggerSnapshot = TriggerSnapshot(emptyList(),
             val window = TriggerWindow(t.id, t.nextAtMs, nowMs, missed)
             ledger[window.key] = window
             triggers[t.id] = when {
-                t.calendarTime != null -> t.copy(nextAtMs = nextCalendarAt(t.calendarTime, t.calendarZone!!,
+                t.calendarTime != null -> t.copy(nextAtMs = nextCalendarAt(t.calendarClocks(), t.calendarZone!!,
                     t.calendarDays, nowMs))
                 interval != null -> t.copy(nextAtMs = t.nextAtMs + (missed + 1) * interval)
                 else -> t.copy(enabled = false)
@@ -173,48 +231,95 @@ class MemoryTriggerStore(initial: TriggerSnapshot = TriggerSnapshot(emptyList(),
 fun TriggerDefinition.slotTaken(windows: List<TriggerWindow>): Boolean =
     windows.any { it.triggerId == id && it.dueAtMs == nextAtMs }
 
+/**
+ * 计划页的开关能不能拨:已启用的总能暂停;已停用的看这次时段跑过没有,和 [TriggerEngine.setEnabled] 一致。
+ * 一次性计划这次时段跑过就不能再开(要再跑得改时间或立即执行);手动运行只记在别的时段,不算占用。
+ */
+fun TriggerDefinition.canToggle(windows: List<TriggerWindow>): Boolean = enabled || !slotTaken(windows)
+
 /** 以当地日历递进，跨夏令时仍保持同一钟点；不存在的钟点使用系统的向前调整规则。 */
-fun nextCalendarAt(time: String, zone: String, days: List<Int>, afterMs: Long): Long {
-    val localTime = LocalTime.parse(time)
+fun nextCalendarAt(time: String, zone: String, days: List<Int>, afterMs: Long): Long =
+    nextCalendarAt(listOf(time), zone, days, afterMs)
+
+/** 同一天的多个时刻统一选下一次；夏令时跳时导致两个钟点落在同一瞬间时只派发一次。 */
+fun nextCalendarAt(times: List<String>, zone: String, days: List<Int>, afterMs: Long): Long {
+    require(times.isNotEmpty())
+    val localTimes = times.map(LocalTime::parse)
     val zoneId = ZoneId.of(zone)
     var date = Instant.ofEpochMilli(afterMs).atZone(zoneId).toLocalDate()
     repeat(9) {
-        val candidate = date.atTime(localTime).atZone(zoneId).toInstant().toEpochMilli()
-        if (candidate > afterMs && (days.isEmpty() || date.dayOfWeek.value in days)) return candidate
+        if (days.isEmpty() || date.dayOfWeek.value in days) {
+            val candidate = localTimes.map { date.atTime(it).atZone(zoneId).toInstant().toEpochMilli() }
+                .filter { it > afterMs }.minOrNull()
+            if (candidate != null) return candidate
+        }
         date = date.plusDays(1)
     }
     error("calendar schedule has no matching day")
 }
 
-private val CALENDAR_CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+private val CALENDAR_CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
-/** 修改下次时间时,日历计划也改用新钟点重复;保存与预览必须共用这份转换。 */
+/** UI 和模型共用的分钟钟点校验、去重与排序。 */
+fun normalizedCalendarTimes(times: List<String>): List<String> {
+    require(times.isNotEmpty())
+    return times.map { raw ->
+        val time = LocalTime.parse(raw.trim())
+        require(time.second == 0 && time.nano == 0)
+        CALENDAR_CLOCK.format(time)
+    }.distinct().sorted()
+}
+
+/**
+ * 修改下次时间时,日历计划把被挪的那个钟点(当前下次时间对应的钟点)换成新钟点,其他钟点保留;
+ * 对不上任何钟点时,只有一个钟点就换掉它,有多个就都保留、加上新钟点。保存与预览必须共用这份转换。
+ */
 fun TriggerDefinition.rescheduledTo(nextAtMs: Long): TriggerDefinition {
     val local = calendarZone?.let { zone ->
         CALENDAR_CLOCK.format(Instant.ofEpochMilli(nextAtMs).atZone(ZoneId.of(zone)))
     }
-    return copy(nextAtMs = nextAtMs, enabled = true, calendarTime = if (calendarTime != null) local else null)
+    val clocks = calendarClocks()
+    // 按下次时间那天的当地日期比瞬间,夏令时跳时被顺延的钟点也认得出;钟点只到分钟,下次时间先截到分钟再比
+    val minute = this.nextAtMs - Math.floorMod(this.nextAtMs, 60_000L)
+    val moved = calendarZone?.let { zone ->
+        val zoneId = ZoneId.of(zone)
+        val day = Instant.ofEpochMilli(minute).atZone(zoneId).toLocalDate()
+        clocks.firstOrNull { day.atTime(LocalTime.parse(it)).atZone(zoneId).toInstant().toEpochMilli() == minute }
+    } ?: clocks.singleOrNull()
+    val times = if (calendarTime == null) emptyList()
+        else normalizedCalendarTimes(listOfNotNull(local) + (clocks - setOfNotNull(moved)))
+    return copy(nextAtMs = nextAtMs, enabled = true, calendarTime = times.firstOrNull(), calendarTimes = times)
 }
 
 /** 编辑/创建时预览:首个不早于 [afterMs] 的触发也计入,再按计划自身的时区与重复规则递进。 */
 fun upcoming(def: TriggerDefinition, afterMs: Long, count: Int): List<Long> {
     if (count <= 0) return emptyList()
     val out = ArrayList<Long>(count)
+    val constrained = def.executionWindows.isNotEmpty() && def.reminderText == null
     when {
         def.calendarTime != null -> {
-            var at = if (def.nextAtMs >= afterMs) def.nextAtMs
-            else nextCalendarAt(def.calendarTime, def.calendarZone!!, def.calendarDays, afterMs)
+            var at = if (!constrained && def.nextAtMs < afterMs)
+                nextCalendarAt(def.calendarClocks(), def.calendarZone!!, def.calendarDays, afterMs)
+            else def.nextAtMs
             repeat(count) {
-                out += at
-                at = nextCalendarAt(def.calendarTime, def.calendarZone!!, def.calendarDays, at)
+                val earliest = if (out.isEmpty()) maxOf(at, afterMs) else at
+                val runAt = def.executionAtOrAfter(earliest)
+                out += runAt
+                at = nextCalendarAt(def.calendarClocks(), def.calendarZone!!, def.calendarDays, runAt)
             }
         }
         def.intervalMs != null && def.intervalMs > 0 -> {
-            var t = def.nextAtMs
-            if (t < afterMs) t += (afterMs - t) / def.intervalMs * def.intervalMs + def.intervalMs
-            repeat(count) { out += t; t += def.intervalMs }
+            val interval = def.intervalMs
+            var scheduled = def.nextAtMs
+            if (!constrained && scheduled < afterMs) scheduled += ((afterMs - scheduled - 1) / interval + 1) * interval
+            repeat(count) {
+                val earliest = if (out.isEmpty()) maxOf(scheduled, afterMs) else scheduled
+                val runAt = def.executionAtOrAfter(earliest)
+                out += runAt
+                scheduled += ((runAt - scheduled) / interval + 1) * interval
+            }
         }
-        else -> out += def.nextAtMs
+        else -> out += def.executionAtOrAfter(if (constrained) maxOf(def.nextAtMs, afterMs) else def.nextAtMs)
     }
     return out
 }
@@ -222,6 +327,8 @@ fun upcoming(def: TriggerDefinition, afterMs: Long, count: Int): List<Long> {
 /** 排期由宿主实现；核心负责先记账再派发，异常重启时不会重复执行已认领的时段。 */
 class TriggerEngine(private val store: TriggerStore, private val scheduleAlarm: (Long?) -> Unit,
     private val isIdle: () -> Boolean = { true }, private val idleRetryMs: Long = 60_000L,
+    /** 用户暂停了 Mika:到点的时段照样认领、记成「因暂停跳过」,不派发;恢复后不补跑。 */
+    private val paused: PauseFlag = PauseFlag.Never,
     private val dispatch: (TriggerDefinition, TriggerWindow) -> Unit) {
     fun rearm(nowMs: Long) {
         store.windows().filter { it.state == TriggerWindowState.Claimed }
@@ -234,7 +341,10 @@ class TriggerEngine(private val store: TriggerStore, private val scheduleAlarm: 
         // 时段已记过账的计划 claimDue 不会认领,不为它排闹钟:按到期时间排就是「马上响」,响了又认领不了,一直空转
         scheduleAlarm(store.all().filter { it.enabled && (it.id in active || !it.slotTaken(windows)) }.minOfOrNull {
             if (it.id in active) nowMs + idleRetryMs
-            else maxOf(if (it.idleOnly && !idle) nowMs + idleRetryMs else nowMs, it.nextAtMs)
+            else {
+                val earliest = maxOf(if (it.idleOnly && !idle) nowMs + idleRetryMs else nowMs, it.nextAtMs)
+                it.executionAtOrAfter(earliest)
+            }
         })
     }
 
@@ -250,15 +360,20 @@ class TriggerEngine(private val store: TriggerStore, private val scheduleAlarm: 
         return true
     }
 
-    /** 时区变化后,跟随设备旧时区的当地时间计划重算到新时区;显式钉了其他时区的计划不动。 */
+    /** 时区变化后,跟随设备旧时区的当地时间与自定义窗口重算到新时区;显式钉了其他时区(如 UTC 价格窗口)的不动。 */
     fun rezone(nowMs: Long, fromZone: String, toZone: ZoneId) {
         if (fromZone == toZone.id) return
-        store.all().filter { it.enabled && it.calendarTime != null && it.calendarZone == fromZone }
+        store.all().filter { (it.enabled && it.calendarTime != null && it.calendarZone == fromZone) ||
+            it.executionWindowZone == fromZone }
             .forEach { t ->
+                val moveCalendar = t.enabled && t.calendarTime != null && t.calendarZone == fromZone
+                val moveExecution = t.executionWindowZone == fromZone &&
+                    !(t.executionWindowZone == DEEPSEEK_OFF_PEAK_ZONE && t.executionWindows == DEEPSEEK_OFF_PEAK_WINDOWS)
                 store.upsert(
                     t.copy(
-                        calendarZone = toZone.id,
-                        nextAtMs = nextCalendarAt(t.calendarTime!!, toZone.id, t.calendarDays, nowMs),
+                        calendarZone = if (moveCalendar) toZone.id else t.calendarZone,
+                        nextAtMs = if (moveCalendar) nextCalendarAt(t.calendarClocks(), toZone.id, t.calendarDays, nowMs) else t.nextAtMs,
+                        executionWindowZone = if (moveExecution) toZone.id else t.executionWindowZone,
                     )
                 )
             }
@@ -266,8 +381,15 @@ class TriggerEngine(private val store: TriggerStore, private val scheduleAlarm: 
     }
 
     fun fire(nowMs: Long) {
+        if (paused.paused()) {
+            // 暂停时不等空闲:等着的时段若留到恢复以后,就成了恢复时自动补跑的暗队列
+            store.claimDue(nowMs) { it.executionAtOrAfter(nowMs) == nowMs }
+                .forEach { store.mark(it.key, TriggerWindowState.Skipped, PauseFlag.REASON) }
+            rearm(nowMs)
+            return
+        }
         val idle = isIdle()
-        store.claimDue(nowMs) { !it.idleOnly || idle }.forEach { window ->
+        store.claimDue(nowMs) { (!it.idleOnly || idle) && it.executionAtOrAfter(nowMs) == nowMs }.forEach { window ->
             val trigger = store.get(window.triggerId) ?: return@forEach
             try {
                 dispatch(trigger, window)

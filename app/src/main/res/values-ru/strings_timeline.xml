@@ -65,10 +65,10 @@
         <item quantity="other">%1$d шага</item>
     </plurals>
     <string name="timeline_criteria">Что считается выполненным</string>
-    <string name="timeline_outcome">Итог</string>
     <string name="timeline_check">Проверка</string>
     <string name="timeline_duration">Затраченное время</string>
     <string name="timeline_more">Подробнее</string>
+    <string name="timeline_cost">Стоимость</string>
     <string name="expand">Развернуть</string>
     <string name="timeline_model_calls">Обращения к модели</string>
     <plurals name="times">
@@ -92,8 +92,6 @@
         <item quantity="other">Просмотрено %1$d раза</item>
     </plurals>
     <string name="effect_small_change">Немного изменилось</string>
-    <string name="timeline_hide_screen">Скрыть экран</string>
-    <string name="timeline_show_screen">Посмотреть экран в тот момент</string>
     <string name="timeline_step_screen">Экран на шаге %1$d</string>
     <string name="timeline_export">Экспортировать записи расхода</string>
     <string name="timeline_export_hint">Сохранить в формате JSONL расход токенов по каждому ответу модели и события сжатия контекста.</string>
@@ -102,4 +100,6 @@
     <string name="timeline_running">Выполняется</string>
     <string name="timeline_step_limit">Шаги</string>
     <string name="timeline_step_limit_value">%1$d / %2$d</string>
+    <string name="timeline_token_budget">Бюджет токенов</string>
+    <string name="timeline_token_budget_value">%1$s / %2$s</string>
 </resources>

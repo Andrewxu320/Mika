@@ -18,6 +18,8 @@
 
 欢迎 PR。先读 [`docs/dev/architecture.md`](../docs/dev/architecture.md)（按代码现状写，带类名和文件路径）和 [`docs/dev/roadmap.md`](../docs/dev/roadmap.md)（已完成、接下来、已知问题）。改动请带单元测试。
 
+提 PR 时请保持勾选 **「Allow edits by maintainers」**（允许维护者编辑；从个人 fork 提的 PR 默认勾选）。PR 已经接近可合、只差一些修改（边界情况、漏掉的翻译、跟上最新的 `main`）时，维护者可以直接在你的 PR 分支上追加提交后合并，不用你一轮轮来回改。你原来的提交原样保留（不强推），合并后作者仍是你。如果没有开放编辑，维护者只能另开一个 PR 来改；你仍会以 `Co-authored-by` 署名，但原 PR 会关闭并指向新 PR。没勾选时 `PR policy` 检查会失败。
+
 ### 构建与测试
 
 需要 JDK 17 和 Android SDK（`local.properties` 里的 `sdk.dir`，或环境变量 `ANDROID_HOME`）。CLI 测试另需 Python 3.10+，可用 `-PmikaPython=/path/to/python3` 指定解释器。
@@ -28,6 +30,8 @@
 ./gradlew :core:test :core:cliTest :app:testDebugUnitTest   # 单元测试
 python3 -m unittest discover -s tools/i18n -v              # 翻译工具测试（不需要 JDK/Android SDK）
 python3 tools/i18n/translations.py check                  # 轻量翻译资源检查
+python3 -m unittest discover -s tools -p 'test_pull_logs.py' -v   # 日志导出工具测试（用模拟的 adb，不需要手机）
+python3 -m unittest discover -s tools/voice-models -v      # 语音包工具测试
 ./gradlew updateReadme                        # 重新生成 README 里的内置知识、服务商清单
 ```
 
@@ -37,7 +41,7 @@ python3 tools/i18n/translations.py check                  # 轻量翻译资源�
 - README 里夹在 `generated` 标记之间的段落由 `./gradlew updateReadme` 生成，不要手改；单元测试会检查它们没过期。
 - README 有几种语言：仓库根目录的英文 `README.md` 是原文，译文都在 `docs/readme/`。其中简体中文 `README.zh-CN.md` 和 `README.md` 一样带生成段落；`README.zh-Hant.md`、`README.ja.md`、`README.ko.md`、`README.es.md` 的生成段落换成一句指向英文或简体中文 README 的话。根目录的 `README.en.md` 只是一句指向 `README.md` 的话，留着让旧链接还能用。每份译文开头有 `<!-- translated-from: README.md @ <指纹> -->`，指纹是根目录 README.md 去掉生成段落后的 SHA-256 前 12 位。改了 README.md 以后，`ReadmeTranslationsTest` 会列出过期的译文并给出新指纹：照着改动更新译文，再把开头的指纹换成新的。译文还要和 README.md 的 `## ` 小节数、本地图片保持一致。欢迎母语使用者直接提 PR 改进译文。
 - 沙箱的原生程序和自带运行环境已在仓库里；重新构建见 [`tools/sandbox/README.md`](../tools/sandbox/README.md)。
-- 不需要 JDK 或 Android SDK 的翻译 key 检查与多语对照 CSV 导出见 [`tools/i18n/README.md`](../tools/i18n/README.md)。轻量检查覆盖当前全部 10 种 UI 语言（含 Arabic），但不能替代 JVM `StringResourcesTest` 对精确占位符、CLDR 复数规则和语言注册的权威检查。
+- 不需要 JDK 或 Android SDK 的翻译 key 检查与多语对照 CSV 导出见 [`tools/i18n/README.md`](../tools/i18n/README.md)。轻量检查覆盖当前全部 11 种 UI 语言（含 Arabic 和 Persian），但不能替代 JVM `StringResourcesTest` 对精确占位符、CLDR 复数规则和语言注册的权威检查。
 - 真机评测见 [`eval/README.md`](../eval/README.md)。
 
 ### CI
@@ -45,16 +49,17 @@ python3 tools/i18n/translations.py check                  # 轻量翻译资源�
 PR 和合入 `main` 的提交会在 GitHub Actions 上跑（[`ci.yml`](workflows/ci.yml)），不需要配置任何密钥：
 
 - `core (JVM)`：`./gradlew :core:test`
-- `cli (Python)`：`./gradlew :core:cliTest`，另跑 `tools/i18n` 单元测试和翻译资源检查（Python 3.10+；CI 使用 3.12）
-- `app (Android)`：`./gradlew :app:testDebugUnitTest :app:assembleDebug`
-- `relay (Go)`：`./gradlew :core:relayTest`
+- `cli (Python)`：`./gradlew :core:cliTest`，另跑 `tools/i18n` 单元测试、翻译资源检查和日志导出工具 `tools/pull-logs.py` 和语音包工具 `tools/voice-models` 的单元测试（Python 3.10+；CI 使用 3.12）
+- `app (Android)`：`./gradlew :app:testDebugUnitTest :app:assembleDebug :app:compileDebugAndroidTestKotlin`（设备测试只编译、不运行）
+- `relay (Go)`：先在 `companions/relay` 下跑 `go test ./...`，再跑 `./gradlew :core:relayTest`
+- `maintainer edits allowed`（[`pr-maintainer-edits.yml`](workflows/pr-maintainer-edits.yml)）：从 fork 提的 PR 没勾选「Allow edits by maintainers」时失败；勾选本身不会触发重跑，勾上后推一个提交或请维护者重新运行。组织名下的 fork 没有这个选项，只给警告。
 
 本地按上面的命令逐项复现即可。仓库用 `.gitattributes` 把文本文件固定成 LF：金样、提示词和 README 都按字节比较，换行随平台变（例如 `core.autocrlf=true` 的旧 Windows 检出）会让测试和金样对不上。工作区不是 LF 时，先重新检出或把换行改回 LF，再运行测试或 `-PupdateSnapshots`。
 
 ### 模型配置细节
 
 - 三个用途：**主模型**（办事，要支持工具调用）、**看图模型**（描述界面、看图定位；新装默认不用，可选「用主模型」）、**轻量模型**（判断结局、提取记忆、理解意图等小事，默认用主模型）。
-- 「测试并保存」先调一次服务商公开的列模型接口，再带一个试用的工具，请会当主模型的那个模型调用它（用掉几十个 token）；都成了才保存，哪一步不成当场说原因（服务端的报错原样显示）。先试哪个：这家自己的模型在前（例如通义千问先试名字里有 qwen 的），再是列表明说能调用工具的，向量、重排、语音、画图这类不试。试的模型是它自己的问题（这个账号没开通或没权限、没有这个模型、不会调用工具）时接着试下一个，至多 3 个：通过的当主模型，并说一句先试的哪个没通过；都没通过也保存服务商（Key 是对的），不定主模型，说明原因、请你从列表里选一个开通了的，选的时候先试调用。Key、网络、地址不对照旧不保存。没列出模型时（可能这家不提供列表，也可能地址或接口类型填错了），先填一个模型名，再测试就用它试调用，通了才保存；找不到这个模型时说清是哪个、模型名大概长什么样。自定义填的是某家的官方地址时，提醒改用那家的预设（一点就换，Key 留着）。表单上随时可以「手动填写模型名」：填了就只用它试调用，列表列得出、列不出、列模型出错（包括 Key 不对）都不挡，试调用通了才保存；没手填时列模型出错照旧说原因，并展开模型名一栏。选用途时每家下面都能手填模型名，同样先试调用，通了记为手填（标「手填」，刷新列表不丢）；以前没试过的，服务商那一行提醒「没测试通过」，点进去可以「重新测试」。表单上也随时可以「不测试，直接保存」：只按接口类型、地址和 Key 存下这家，不列模型、不试调用；存下的这家标「没测试过」，在服务商页可以「重新测试」，也可以先刷新列出它的模型。手填的模型名也不会自动当主模型；在这家选主模型时仍会先试调用。
+- 「测试并保存」列出模型目录就保存服务商；已经有主模型时只发这一个列模型请求。还没有主模型时（首次上手、第一家），再让一个候选模型（手填了模型名的用它，否则按推荐顺序）带一个试用工具调用一次，通过才设为主模型；没通过服务商照样保存、不定主模型，说明原因并给出「选主模型」。手填的模型 ID 也可通过「不测试，直接保存」保存。任何入口把某个模型设为主模型前（选择页、手填、服务商详情「用作 → 主模型」、解决旧设置冲突），都先对这一个模型试调用一次，只回话不调用工具也算没通过，没通过原来的主模型不变；只有已经是主模型的不再试（`verifiedModels` 只记录回复过，不能证明会调用工具）；解决旧设置冲突时总会试调用。从列表里选看图、轻量、备援，以及「仅用于朗读」标记，都不试调用；手填的模型名（任何用途、任何备援，包括服务商详情「用作」里手填的）都先试调用一次，看图模型只回话也算通过；从跳过测试存下的服务商里选主模型的备援也会试调用。把模型组设为主模型、账号登录后自动设主模型不试调用。TTS 模型通过声音设置中的试听来验证语音合成。
 - 模型列表上的能力标签（工具调用、看图、上下文长度）：接口给了的照实显示，没给的沿用预设初值并标「未确认」，只作参考，不拦。看图这一项用户可以在模型的「用作」面板里用「能看图」开关自己定（按服务商和模型名记，比列表和初值都算数）；看图模型就是主模型那条（含「用主模型」）时主模型也算能看图，这是取配置时推出来的，不改存着的标记。
 - 「看图定位已验证」在设置里的「开发者选项」（调试版可见），对当前看图模型生效。
 

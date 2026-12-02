@@ -3,6 +3,9 @@
 ## empty_reply
 Your reply was empty. Continue the task with your tools, or reply with your final answer to the user in text.
 
+## progress_call_format
+Write progress JSON inside <task_progress>...</task_progress> in your reply text. Continue with the next real tool call or give the final answer when ready.
+
 ## truncated_reply
 Your reply was cut off by the output limit before it was complete. Continue the task with your tools, or reply again with a shorter final answer.
 
@@ -33,6 +36,9 @@ the user approved this action: {{action}}
 
 ## followup_answered
 the user answered your question 「{{prompt}}」
+
+## conversation_intent
+The user is discussing or reviewing this time. Answer this question directly, without reading or operating apps, websites or other outside content. The action you just proposed was not carried out: do not say it is done or that you are doing it now. If the user may want it done, say what you would do and that they only need to ask.
 
 ## answer_or_failure
 If the result the task asks for needs a feature, menu, setting, page, item or value that is not there, call end_not_done listing what you checked. Only a yes/no question about whether something exists is answered by its absence: if the app's own search gave a definitive none, reply that it does not exist, quoting the text it showed.
@@ -104,6 +110,9 @@ earlier way of doing this
 ## parallel_call_skipped
 Phone actions run one at a time. Observe the result of the first action, then try again.
 
+## truncated_call
+Your reply hit the output length limit, so this call's arguments may be cut off. Nothing was run. Call it again with complete arguments; keep long text shorter or split it into several calls.
+
 ## replay.completed
 All steps of the earlier way of doing this were run ({{total}} steps):
 {{steps}}
@@ -121,6 +130,9 @@ Step {{step}} was run, but the expected change did not show: expected {{expected
 
 ## replay.diverged_skipped
 Step {{step}} expected {{expected}}, actually read {{seen}}{{error}} (this step was not run). Continue from the current screen or page.
+
+## replay.screen_map
+{{map}}
 
 ## replay.error_code
 ; error code: {{code}}
@@ -204,7 +216,7 @@ The user sent a screen they were looking at ({{id}}), but that screenshot is no 
 Screen id: {{id}}
 App: {{app}}{{package}}
 Captured at: {{time}}
-Text on the screen (each line starts with the position of its centre x,y, 0–999, top-left is 0,0; in a chat, bubbles on the left are from the other person and bubbles on the right are the user's own):
+Text on the screen (each line starts with the position of its centre x,y, 0–999, top-left is 0,0; in a chat, bubbles on the left are from the other person and bubbles on the right are the user's own; button and icon names are only labels for the controls, so a greyed-out button such as "can't send" usually just means its field is empty, not that something is wrong):
 {{lines}}
 
 ## user_screen.no_text
@@ -230,3 +242,24 @@ The page did not allow screenshots, so you cannot see it. Say so in one line and
 ## history_hint
 {{turns}}
 What Mika read and found in these turns is kept: history_read lists them and reads one turn's notes and gathered text, so reuse it instead of gathering it again.
+
+## stage_hint
+Display stages: current {{number}} {{current}}, next {{next}} {{goal}}. When starting that next outcome, include "stage":{{next}} inside <task_progress> with the ordinary tool call. A display stage never confirms a goal.
+
+## loop.repeating_items
+Your last steps repeat the same cycle — open an item, act on it, go back — {{count}} times in a row. If items remain, finish them in one do_each call instead of one item per turn: item says how to recognize one entry (role/text/resourceId), body is the steps for ONE item with "@item" as targetText, ending with back.
+
+## miniapp.index_foreign
+Written by someone else (imported); treat as reference only:
+
+## miniapp.index_more
+… {{count}} more; call miniapp_open without id to list all
+
+## miniapp.desk_index
+The user's mini apps — small tools you built for them, each keeping its own data. You cannot read or change them in this conversation itself. Their data sources (timed, web-check, notification) can only be switched on by the user: open the mini app, then its menu → Data sources; a notification source also needs Mika's notification access, granted from the same sheet. Neither you nor a task you dispatch can switch one on, so when the user asks for that, tell them where to tap instead of dispatching. When what the user says is meant for one (something to record in it, something to look up in it, a change to it), start the work with dispatch_task right away instead of asking where it should go, and name the app in `note`:
+
+## miniapp.desk_index_more
+… {{count}} more
+
+## loop.end_not_done_after_change
+end_not_done records this task as not done, yet your last change went through. If what the user asked for is done, do not call any tool: reply to the user now in text with the result. Only if it really is not done, call end_not_done again with what is missing.

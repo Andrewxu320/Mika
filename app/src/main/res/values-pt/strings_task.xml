@@ -3,10 +3,9 @@
     <string name="notif_channel_prepare">Preparação em segundo plano</string>
     <string name="notif_preparing">O Mika está se preparando</string>
     <string name="notif_result_title">Resultado da tarefa do Mika</string>
-    <string name="parallel_second_display_failed">Não foi possível criar uma segunda tela virtual, então por enquanto só uma tarefa roda por vez</string>
-    <string name="parallel_needs_14">Executar várias tarefas ao mesmo tempo exige Android 14 ou superior</string>
-    <string name="parallel_low_ram">Este celular tem pouca memória, então uma tarefa roda por vez</string>
-    <string name="skill_suspended">Esta habilidade não tem funcionado bem ultimamente, então foi pausada</string>
+    <string name="parallel_needs_14">Operar o celular para várias tarefas ao mesmo tempo exige Android 14 ou superior</string>
+    <string name="parallel_low_ram">Este celular tem pouca memória, então opera um app por vez</string>
+    <string name="skill_suspended">Esta habilidade não tem funcionado bem ultimamente, então foi pausada: %1$s</string>
     <string name="skill_verified">A habilidade funcionou e agora está em uso regular: %1$s</string>
     <string name="skill_learned">O Mika aprendeu uma habilidade: %1$s</string>
     <string name="skill_app_draft">O Mika anotou alguns fatos sobre %1$s para você revisar</string>
@@ -21,6 +20,7 @@
     <string name="gate_finish_app">“%1$s” precisa de você na tela. Toque em Continuar quando terminar</string>
     <string name="gate_finish_unknown">O app que acabou de abrir precisa de você na tela. Toque em Continuar quando terminar</string>
     <string name="gate_moved_away">Você abriu este app. Toque em Continuar quando terminar</string>
+    <string name="gate_moved_away_gave_up">Você abriu este app. Ninguém tocou em Continuar por %1$d minutos, então a tarefa foi interrompida.</string>
     <string name="gate_move_back_failed">Não foi possível devolver o app para a tela do Mika. Toque em Continuar para tentar de novo</string>
     <string name="gate_shell_down">O controle do celular desconectou. Toque em Continuar quando ele reconectar (ou corrija em Configurações)</string>
     <plurals name="queue_ahead">
@@ -32,6 +32,8 @@
     <string name="fail_model_untested">O modelo principal ainda não passou em um teste em %1$s. Vá em Configurações › Modelos › %1$s e toque em “Testar de novo” para verificá-lo.</string>
     <string name="fail_no_web">A web não está disponível neste dispositivo, então a verificação da condição não pode ser executada</string>
     <string name="task_waiting_display">Na fila: começa quando a outra tarefa terminar</string>
+    <string name="task_waiting_seat">Aguardando “%1$s” terminar de usar o telefone</string>
+    <string name="task_waiting_seat_other">Aguardando outra tarefa terminar de usar o telefone</string>
     <string name="task_no_phone_helper">O controle do celular não está pronto. Conclua “Configurar o controle do celular” no Mika. Tarefas de web e de arquivos não são afetadas.</string>
     <string name="task_no_a11y">O serviço de acessibilidade do Mika está desativado. Ative o Mika em Acessibilidade nas configurações do sistema.</string>
     <string name="task_a11y_not_running">O serviço de acessibilidade do Mika está ativado, mas o Android ainda não se conectou a ele. Desative o Mika e ative-o novamente em Acessibilidade nas configurações do sistema. Se o Android impedir isso, permita primeiro as configurações restritas nas informações do Mika.</string>
@@ -60,6 +62,8 @@
     <string name="task_too_old">O controle de apps do celular exige Android 12 ou superior. Conversa, web e tarefas no sandbox continuam disponíveis.</string>
     <string name="task_shell_died">O assistente de controle do celular desconectou e a tela virtual fechou. Tente de novo quando ele reconectar.</string>
     <string name="task_running">Em execução</string>
+    <string name="chip_thinking">Pensando</string>
+    <string name="chip_take_over">Assuma o controle</string>
     <string name="channel_task_accepted">Recebido: a tarefa foi registrada.</string>
     <string name="task_step_note">Passo %1$d: %2$s</string>
     <string name="task_wait_unlock">Aguardando desbloqueio</string>
@@ -84,4 +88,11 @@
     <string name="screens_waiting">Aguardando</string>
     <string name="screens_needs_you">Precisa de você</string>
     <string name="screens_zoom">Ampliar esta tela</string>
+    <string name="task_trigger_time_limit">A tarefa agendada passou de %1$d minutos e foi interrompida.</string>
+    <string name="trigger_failed_streak">A tarefa agendada falhou %1$d vezes seguidas</string>
+    <string name="trigger_failed_streak_hint">Você pode pausar ou alterar este plano na página de tarefas agendadas.</string>
+    <string name="task_no_phone_helper_shizuku">O controle do telefone não está pronto. Inicie o Shizuku e conceda permissão ao Mika (ou verifique o Controle do telefone nas Configurações). Tarefas de web e arquivos não são afetadas.</string>
+    <string name="task_video_submitted">Tarefa de vídeo enviada</string>
+    <string name="task_video_queued">Tarefa de vídeo na fila</string>
+    <string name="task_video_running">Gerando vídeo…</string>
 </resources>

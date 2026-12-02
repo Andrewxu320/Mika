@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
 import android.util.Log
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -19,6 +20,13 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityWindowInfo
 import android.graphics.Rect
 import android.view.KeyEvent
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
+import android.view.Display
+import com.wangzan101.mika.capsule.CapsuleAppBounds
+import com.wangzan101.mika.capsule.CapsuleFullscreen
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -51,6 +59,8 @@ data class OverlayPlacement(val gravity: Int, val x: Int = 0, val y: Int = 0)
 data class OverlayArea(
     val width: Int, val height: Int,
     val insetLeft: Int = 0, val insetTop: Int = 0, val insetRight: Int = 0, val insetBottom: Int = 0,
+    /** 屏幕底部系统一定截走的手势区有多高(上滑回桌面那一带,手势导航时比导航栏高);读不到时为 0。 */
+    val gestureBottom: Int = 0,
 )
 
 /**
@@ -74,6 +84,8 @@ interface OverlayHold {
     fun end(rawX: Float, rawY: Float)
     /** 系统把这串触摸收走了(例如窗口被拆、来电):这次长按不算数。 */
     fun cancel()
+    /** 长按成立时轻震一下;只是把长按吞掉、什么都不做的接收方给 false,不震。 */
+    val haptic: Boolean get() = true
 }
 
 /**
@@ -115,15 +127,21 @@ class OverlayHost internal constructor(private val service: ScreenAccessibility)
         forEachGestureWindow(windows.toList()) { it.isolateInjectedGestures(isolate) }
     }
 
+    /** 正在注入手势:这时所有窗口都临时不接触摸(见 [OverlayWindow.isolateInjectedGestures])。 */
+    internal val gesturesIsolated: Boolean get() = injectedGestures.isolated
+
     /**
      * 加一个包住内容大小的浮层窗口。平时不抢焦点、点不到的地方照常交给下面的 App;
      * [onOutside] 给了时,在窗口外面按下会通知它(收起卡片用)。[touchable] 为 false 时窗口只画、不接触摸(按在上面等于按在下面的 App 上)。
+     * [allowOffscreen] 为 true 时窗口可以摆到屏幕外、系统不再把它夹回屏内;只给确实要半露在屏外的窗口(胶囊贴边)用,其余浮层保留这层保护。
      * 加不上(服务已断开、系统不让)时返回 null,不抛错。
      */
     fun open(
         placement: OverlayPlacement,
         onOutside: (() -> Unit)? = null,
         touchable: Boolean = true,
+        secure: Boolean = false,
+        allowOffscreen: Boolean = false,
         content: @Composable () -> Unit,
     ): OverlayWindow? {
         val owners = OverlayOwners()
@@ -142,12 +160,19 @@ class OverlayHost internal constructor(private val service: ScreenAccessibility)
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                (if (touchable && !injectedGestures.isolated) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE),
+                // 胶囊贴边时把整块窗口挪出去只留半圆,要系统别把它夹回屏内
+                (if (allowOffscreen) WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS else 0) or
+                (if (touchable && !injectedGestures.isolated) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) or
+                (if (secure) WindowManager.LayoutParams.FLAG_SECURE else 0),
             PixelFormat.TRANSLUCENT,
         ).apply {
-            // 按整块屏幕摆,不让系统再把窗口挤进状态栏、导航栏以内:要避开哪里由调用方按 area() 定
-            fitInsetsTypes = 0
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            // 按整块屏幕摆,不让系统再把窗口挤进状态栏、导航栏以内:要避开哪里由调用方按 area() 定。
+            // fitInsetsTypes 是安卓 11 起才有的;更早的系统没有这项,窗口本来就按整块屏幕摆。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) fitInsetsTypes = 0
+            // 伸进刘海得用 ALWAYS(安卓 11 起);更早的系统用 SHORT_EDGES,竖屏下同样能画到刘海区。
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             place(placement)
         }
         val window = OverlayWindow(this, frame, params, owners, touchable)
@@ -165,14 +190,17 @@ class OverlayHost internal constructor(private val service: ScreenAccessibility)
     }
 
     /** 此刻屏幕的大小和四边被系统栏、刘海占掉的部分(转屏后跟着变)。读不到时退回显示尺寸,上下各留一条状态栏常见的高度。 */
-    fun area(): OverlayArea = runCatching {
+    fun area(): OverlayArea = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) fallbackArea() else runCatching {
         val m = wm().currentWindowMetrics
         val i = m.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-        OverlayArea(m.bounds.width(), m.bounds.height(), i.left, i.top, i.right, i.bottom)
-    }.getOrElse {
+        val g = runCatching { m.windowInsets.getInsets(WindowInsets.Type.mandatorySystemGestures()).bottom }.getOrDefault(0)
+        OverlayArea(m.bounds.width(), m.bounds.height(), i.left, i.top, i.right, i.bottom, gestureBottom = g)
+    }.getOrElse { fallbackArea() }
+
+    private fun fallbackArea(): OverlayArea {
         val d = service.resources.displayMetrics
         val bar = (FALLBACK_INSET_DP * d.density).toInt()
-        OverlayArea(d.widthPixels, d.heightPixels, insetTop = bar, insetBottom = bar)
+        return OverlayArea(d.widthPixels, d.heightPixels, insetTop = bar, insetBottom = bar)
     }
 
     /**
@@ -182,6 +210,25 @@ class OverlayHost internal constructor(private val service: ScreenAccessibility)
     fun imeTop(): Flow<Int?> = service.windowChanges().onStart { emit(Unit) }
         .map { readImeTop() }
         .distinctUntilChanged()
+
+    /** Enabled only for the optional fullscreen preference. No screenshots, text or app content. */
+    fun fullscreenChanges(): Flow<Boolean> = flow {
+        while (currentCoroutineContext().isActive) {
+            // 读窗口尺寸和状态栏可见性要 Android 11;更早的系统不识别全屏
+            emit(if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) false else runCatching {
+                val metrics = wm().currentWindowMetrics
+                val windows = service.windowsOn(Display.DEFAULT_DISPLAY)
+                val app = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.maxByOrNull { it.layer }
+                val bounds = app?.let { Rect().also(it::getBoundsInScreen) }
+                val safe = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout())
+                CapsuleFullscreen.matches(metrics.bounds.width(), metrics.bounds.height(),
+                    metrics.windowInsets.isVisible(WindowInsets.Type.statusBars()),
+                    bounds?.let { CapsuleAppBounds(it.left, it.top, it.right, it.bottom) },
+                    safe.bottom, safe.left, safe.top, safe.right)
+            }.getOrDefault(false))
+            delay(500)
+        }
+    }.distinctUntilChanged()
 
     private fun readImeTop(): Int? = runCatching {
         service.windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
@@ -219,7 +266,7 @@ class OverlayWindow internal constructor(
     private val frame: OverlayFrame,
     private val params: WindowManager.LayoutParams,
     private val owners: OverlayOwners,
-    private val touchable: Boolean,
+    private var touchable: Boolean,
 ) {
     var isOpen = true
         private set
@@ -277,7 +324,17 @@ class OverlayWindow internal constructor(
         if (isOpen) frame.onTouch = onTouch
     }
 
-    /** 注入手势期间临时不接触摸;结束时按这个窗口创建时的 [touchable] 恢复。 */
+    /**
+     * 接不接触摸:不接时只画,按在上面等于按在下面的 App 上(创建时的 [OverlayHost.open] 的 touchable)。
+     * 正在注入手势时先记下,注入完按这个恢复。
+     */
+    fun setTouchable(touchable: Boolean) {
+        if (!isOpen || this.touchable == touchable) return
+        this.touchable = touchable
+        isolateInjectedGestures(host.gesturesIsolated)
+    }
+
+    /** 注入手势期间临时不接触摸;结束时按这个窗口此刻的 [touchable] 恢复。 */
     internal fun isolateInjectedGestures(isolate: Boolean) {
         if (!isOpen) return
         val flags = if (touchable && !isolate) params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
@@ -298,8 +355,21 @@ class OverlayWindow internal constructor(
      */
     fun setVisible(visible: Boolean) {
         if (!isOpen) return
+        if (!visible && frame.visibility == View.VISIBLE) hiddenAt = SystemClock.uptimeMillis()
         frame.visibility = if (visible) View.VISIBLE else View.INVISIBLE
     }
+
+    /** 窗口此刻显示着:还没拆掉,也没被 [setVisible] 藏起来。 */
+    val visible: Boolean get() = isOpen && frame.visibility == View.VISIBLE
+
+    /** 上次被 [setVisible] 藏起来的时刻([SystemClock.uptimeMillis])。 */
+    private var hiddenAt = 0L
+
+    /**
+     * 刚被 [setVisible] 藏起来,系统可能还没把它从屏幕上撤下:藏起来后的那次排版才把窗口设为隐藏,合成器下一个刷新才换上。
+     * 藏起来超过 [GONE_SETTLE_MS] 的、显示着的、拆掉了的都不算。要它真的不在屏幕上(截屏)时见 [awaitOverlaysGone]。
+     */
+    val settling: Boolean get() = isOpen && frame.visibility != View.VISIBLE && SystemClock.uptimeMillis() - hiddenAt < GONE_SETTLE_MS
 
     /**
      * 能不能接收键盘:要在浮层里打字时打开(输入法才会弹出来对着它),收起时立刻关上,把焦点还给下面的 App。
@@ -332,9 +402,7 @@ class OverlayWindow internal constructor(
                     frame.invalidate()
                 }
             }
-            repeat(GONE_FRAMES) {
-                suspendCancellableCoroutine { cont -> Choreographer.getInstance().postFrameCallback { if (cont.isActive) cont.resume(Unit) } }
-            }
+            repeat(GONE_FRAMES) { nextFrame() }
             return block()
         } finally {
             if (isOpen) content.visibility = View.VISIBLE
@@ -354,11 +422,26 @@ class OverlayWindow internal constructor(
         runCatching { host.wm().updateViewLayout(frame, params) }.onFailure { close() }
     }
 
-    private companion object {
+    internal companion object {
         /** 藏起来的那一帧交给系统后再等几个刷新:合成器在下一个刷新才换上它。 */
         const val GONE_FRAMES = 2
         const val GONE_WAIT_MS = 300L
+        /** 用 [setVisible] 藏起来过了这么久,系统一定已经把它撤下了(几个刷新就够,这里宽一些)。 */
+        const val GONE_SETTLE_MS = 200L
     }
+}
+
+private suspend fun nextFrame() {
+    suspendCancellableCoroutine { cont -> Choreographer.getInstance().postFrameCallback { if (cont.isActive) cont.resume(Unit) } }
+}
+
+/**
+ * 几个刚被 [OverlayWindow.setVisible] 藏起来的窗口([OverlayWindow.settling]),等它们真的从屏幕上下去:藏起来后那一刷新排版把窗口设为隐藏,
+ * 再等 [OverlayWindow.GONE_FRAMES] 个刷新合成器换上。一起等一次,不一个个等;都早已藏好(或显示着,由 [OverlayWindow.hiddenWhile] 管)时不等。
+ */
+suspend fun awaitOverlaysGone(windows: List<OverlayWindow?>) {
+    if (windows.none { it?.settling == true }) return
+    repeat(OverlayWindow.GONE_FRAMES + 1) { nextFrame() }
 }
 
 /**
@@ -514,7 +597,7 @@ internal class OverlayFrame(context: Context) : FrameLayout(context) {
         val h = hold ?: return
         if (!tracking || dragging || gesture.timeout() != HoldGesture.Kind.Hold) return
         holding = true
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        if (h.haptic) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         val now = SystemClock.uptimeMillis()
         val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
         ownCancel = true

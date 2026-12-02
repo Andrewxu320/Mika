@@ -1,11 +1,12 @@
 package com.wangzan101.mika.core.cap.phone
 
 import com.wangzan101.mika.core.model.Part
-import com.wangzan101.mika.core.observation.Untrusted
+import com.wangzan101.mika.core.screen.observation.Untrusted
 import com.wangzan101.mika.core.prompt.Feedback
 import com.wangzan101.mika.core.prompt.Prompts
 import com.wangzan101.mika.core.tool.ArgError
 import com.wangzan101.mika.core.tool.Args
+import com.wangzan101.mika.core.tool.Entry
 import com.wangzan101.mika.core.tool.Risk
 import com.wangzan101.mika.core.tool.ToolContext
 import com.wangzan101.mika.core.tool.ToolDef
@@ -13,8 +14,8 @@ import com.wangzan101.mika.core.tool.ToolExecution
 import com.wangzan101.mika.core.tool.Verb
 import com.wangzan101.mika.core.tool.int
 import com.wangzan101.mika.core.tool.str
-import com.wangzan101.mika.core.uistate.UiTreeNode
-import com.wangzan101.mika.core.uistate.toPx
+import com.wangzan101.mika.core.screen.uistate.UiTreeNode
+import com.wangzan101.mika.core.screen.uistate.toPx
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -22,10 +23,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
-import com.wangzan101.mika.core.uistate.action
-import com.wangzan101.mika.core.uistate.lastOrSnapshot
-import com.wangzan101.mika.core.uistate.screen
-import com.wangzan101.mika.core.uistate.session
+import com.wangzan101.mika.core.screen.uistate.action
+import com.wangzan101.mika.core.screen.uistate.lastOrSnapshot
+import com.wangzan101.mika.core.screen.uistate.screen
+import com.wangzan101.mika.core.screen.uistate.session
 
 /** 按界面实际内容推进，直到找到目标或内容停止变化。 */
 internal object PhoneFind : PhoneTool {
@@ -314,6 +315,8 @@ internal object PhoneCommand : PhoneTool {
     override val verb = Verb.PhoneCommand
     override val risk = Risk.Write
     override val offScreen = true
+    /** 不靠屏幕也有用(查包、读设置):手机那一组收着时也要看得到,不然模型会拿沙箱的 run_command 去试 */
+    override val entry = Entry.Opens
     override val label = "系统命令"
     override val def = ToolDef("phone_system_command", Prompts.tool("phone_system_command"), mapOf(
         "command" to str("Android shell command. MIKA_DISPLAY_ID is the current task's virtual display ID."),

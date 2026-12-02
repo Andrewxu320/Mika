@@ -1,9 +1,9 @@
-package com.wangzan101.mika.core.tool
+﻿package com.wangzan101.mika.core.tool
 
 import com.wangzan101.mika.core.assembly.toolDispatcher
 import com.wangzan101.mika.core.cap.sandbox.FakeSandbox
 import com.wangzan101.mika.core.cap.sandbox.SandboxStatus
-import com.wangzan101.mika.core.knowledge.ScriptEntry
+import com.wangzan101.mika.core.learn.knowledge.ScriptEntry
 import com.wangzan101.mika.core.model.Part
 import com.wangzan101.mika.core.secret.SecretBook
 import com.wangzan101.mika.core.secret.SecretStorage

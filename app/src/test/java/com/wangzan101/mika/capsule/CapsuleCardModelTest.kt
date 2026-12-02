@@ -3,17 +3,18 @@ package com.wangzan101.mika.capsule
 import org.junit.Rule
 import com.wangzan101.mika.i18n.ChineseTexts
 import com.wangzan101.mika.cap.web.KeptPage
-import com.wangzan101.mika.confirm.ConfirmationNotifier
+import com.wangzan101.mika.task.ConfirmationNotifier
 import com.wangzan101.mika.core.agent.FailKind
 import com.wangzan101.mika.core.agent.GateReason
 import com.wangzan101.mika.core.agent.TaskState
-import com.wangzan101.mika.core.gate.ConfirmationRequest
-import com.wangzan101.mika.core.risk.IrrevAction
-import com.wangzan101.mika.ui.Exchange
-import com.wangzan101.mika.ui.ExchangeStatus
-import com.wangzan101.mika.ui.StepRow
-import com.wangzan101.mika.ui.StepState
+import com.wangzan101.mika.core.safety.gate.ConfirmationRequest
+import com.wangzan101.mika.core.safety.gate.IrrevAction
+import com.wangzan101.mika.chat.ui.Exchange
+import com.wangzan101.mika.chat.ui.ExchangeStatus
+import com.wangzan101.mika.chat.ui.StepRow
+import com.wangzan101.mika.chat.ui.StepState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -226,5 +227,24 @@ class CapsuleCardModelTest {
         // 没有任务、后台还留着一页:照旧是那一页的卡片,不被空闲卡片顶掉
         val kept = KeptPage(3, "c-k", "r-k", "播放课程", "course.example.com", null, null, 0, 7_200_000)
         assertEquals(CardView.Kept(kept), CapsuleCards.of(emptyList(), null, idle = fresh, kept = kept))
+    }
+
+    /** 跟着的对话里的任务结束了:卡片留在它的结果上,不被用户此刻在的那个对话的空闲卡片换掉。 */
+    @Test fun followedEndedRunBeatsTheIdleCardOfTheCurrentConversation() {
+        val ended = card("a", TaskState.Succeeded("好了"), CapsuleKind.Done)
+        val current = CardView.Chat("c-z", current = true)
+        assertEquals("a", keyOf(CapsuleCards.of(listOf(ended), follow = "c-a", idle = current)))
+        // 跟着的对话里已经没有任务:别的对话里已结束的照旧不抢
+        assertEquals(current, CapsuleCards.of(listOf(ended), follow = "c-gone", idle = current))
+    }
+
+    @Test fun hideHintMentionsTheTileOnlyWhenItCanBeAdded() {
+        // 没打开「允许添加到快捷设置」时只说去设置里打开;打开了也提快捷设置磁贴
+        val plain = CardCopy.hiddenHint()
+        assertTrue(plain, "设置 › 悬浮胶囊" in plain)
+        assertFalse(plain, "磁贴" in plain)
+        val tile = CardCopy.hiddenHint(tile = true)
+        assertTrue(tile, "设置 › 悬浮胶囊" in tile)
+        assertTrue(tile, "「Mika 胶囊」磁贴" in tile)
     }
 }

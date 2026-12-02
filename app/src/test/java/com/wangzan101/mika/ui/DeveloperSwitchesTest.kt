@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.wangzan101.mika.settings.ui.DeveloperSwitches
 
 class DeveloperSwitchesTest {
     @get:Rule val texts = ChineseTexts()
@@ -14,14 +15,14 @@ class DeveloperSwitchesTest {
     private val speed by lazy { DeveloperSwitches.speed(SpeedFlags.OFF) }
     private val experimental by lazy { DeveloperSwitches.experimental(SpeedFlags.OFF) }
 
-    /** 原「速度」下的八个开关,每个只在一组里出现一次,id 不重复。 */
+    /** 原「速度」下的开关,每个只在一组里出现一次,id 不重复。 */
     @Test
-    fun eightSwitchesInTwoGroups() {
+    fun switchesInTwoGroups() {
         assertEquals(
             listOf("adaptive-vision", "inline-screen", "batch-steps", "deep-links", "light-steps"),
             speed.map { it.id },
         )
-        assertEquals(listOf("replay", "parallel-tasks", "structured-compaction"), experimental.map { it.id })
+        assertEquals(listOf("replay", "structured-compaction", "tables-at-birth"), experimental.map { it.id })
         assertEquals(8, (speed + experimental).map { it.id }.toSet().size)
     }
 
@@ -34,8 +35,8 @@ class DeveloperSwitchesTest {
             val changed = listOf(
                 base.adaptiveVision != after.adaptiveVision, base.inlineScreen != after.inlineScreen,
                 base.batchSteps != after.batchSteps, base.deepLinks != after.deepLinks, base.lightSteps != after.lightSteps,
-                base.replay != after.replay, base.parallelTasks != after.parallelTasks,
-                base.structuredCompaction != after.structuredCompaction,
+                base.replay != after.replay,
+                base.structuredCompaction != after.structuredCompaction, base.tablesAtBirth != after.tablesAtBirth,
             )
             assertEquals("${sw.id} should change exactly one flag", 1, changed.count { it })
         }

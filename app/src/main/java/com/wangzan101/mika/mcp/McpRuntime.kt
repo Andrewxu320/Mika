@@ -9,14 +9,16 @@ import com.wangzan101.mika.core.remote.RemoteAccess
 import com.wangzan101.mika.core.remote.RemoteActivity
 import com.wangzan101.mika.core.remote.RemoteHost
 import com.wangzan101.mika.core.remote.RemoteEndpoints
+import com.wangzan101.mika.core.remote.RemoteTaskLog
 import com.wangzan101.mika.core.remote.RelayClient
 import com.wangzan101.mika.core.remote.RelayGateway
+import com.wangzan101.mika.core.workspace.AtomicFiles
 import com.wangzan101.mika.settings.RelaySettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import com.wangzan101.mika.core.mcp.McpUsb
-import com.wangzan101.mika.core.shell.HelperHandoff
+import com.wangzan101.mika.core.device.shell.HelperHandoff
 import com.wangzan101.mika.device.AndroidDeviceAccess
 import com.wangzan101.mika.core.remote.RemoteTasks
 import com.wangzan101.mika.core.remote.RunExportSource
@@ -49,13 +51,27 @@ class McpRuntime(
     val device: AndroidDeviceAccess,
     val relaySettings: RelaySettings,
     private val history: com.wangzan101.mika.core.remote.RemoteHistory? = null,
+    calls: com.wangzan101.mika.core.calls.PhoneCallPort? = null,
+    companion: com.wangzan101.mika.core.remote.RemoteCompanion? = null,
 ) {
     private val _state = MutableStateFlow<McpServerState>(McpServerState.Off)
     val state: StateFlow<McpServerState> = _state.asStateFlow()
     @Volatile private var host: RemoteHost? = null
     private var hostListen = McpModes.Listen.Off
     private val records: RunExportSource? = (tasks as? RemoteTaskHub)?.let { hub -> RemoteRunExport(hub) { RunStore(context) } }
-    private val endpoints = RemoteEndpoints(tasks, BuildConfig.VERSION_NAME, device = device.access, history = history, records = records)
+    /** 远程任务记录:电脑开的每个任务一条,「电脑连接」页里看。 */
+    val taskLog = RemoteTaskLog(File(context.filesDir, RemoteTaskLog.FILE))
+    private val endpoints = RemoteEndpoints(tasks, BuildConfig.VERSION_NAME, device = device.access, history = history, records = records, calls = calls, companion = companion,
+        paused = com.wangzan101.mika.settings.MikaPause.get(context), log = taskLog,
+        // 小应用的工具跟着总开关走:每次请求现看,关着就不给;取不到端口也只是没有这些工具
+        miniapps = {
+            runCatching { com.wangzan101.mika.miniapp.MiniApps.get(context).takeIf { it.enabled() }?.port }
+                .onFailure { android.util.Log.w("McpRuntime", "mini apps unavailable over MCP", it) }.getOrNull()
+        },
+        // 电脑交来的 .mikaapp 和导入页走同一条路（清绑定、保存器的检查和试跑、带的数据照样核对后拷进去），来源记导入
+        miniappInstall = { content ->
+            com.wangzan101.mika.miniapp.MiniAppTransfer.install(context, content, com.wangzan101.mika.core.miniapp.AppOrigin.Imported)
+        })
     private val relayAccess = RemoteAccess(token = { if (relaySettings.config.value.enabled) settings.token() else null })
     // 经网关来的请求要另开「允许经网关唤醒和解锁」才看得到屏幕能力;手机上的远程亮屏与解锁许可照样要开。
     private val relay = RelayClient(CoroutineScope(SupervisorJob() + Dispatchers.IO), { req ->
@@ -64,6 +80,9 @@ class McpRuntime(
     private val relayNetwork = RelayNetwork(context, relay::networkChanged)
     val relayState get() = relay.state
     private val active get() = listen() != McpModes.Listen.Off || relaySettings.config.value.enabled
+
+    /** 记录里那条任务对应的运行编号(有运行记录才有),用来打开运行过程。 */
+    fun runIdFor(taskId: String): String? = runCatching { (tasks as? RemoteTaskHub)?.rememberedRunId(taskId) }.getOrNull()
 
     /** 最近连过的客户端和最后一次请求;没在监听时为空。 */
     val activity: RemoteActivity get() = if (active) endpoints.activity.value else RemoteActivity()
@@ -108,6 +127,13 @@ class McpRuntime(
         apply()
     }
 
+    /** 换监听端口:存下、按新端口重写电脑上跑的脚本;有一种连接开着就重起服务按新端口重绑并重发连接信息。 */
+    fun setPort(port: Int) {
+        settings.setPort(port)
+        writeUsbScript()
+        apply()
+    }
+
     /** 开关变了:还有一种开着就让服务按新的开关重新监听,都关了就停服务。 */
     private fun apply() {
         if (active) ensureRunning() else {
@@ -136,7 +162,8 @@ class McpRuntime(
     @Synchronized internal fun sync(): Boolean {
         if (com.wangzan101.mika.settings.FeatureFlags.get(context).quitRequested()) return false
         val want = listen()
-        if (host != null && hostListen != want) stopListener()
+        // 端口改了也要重绑(RemoteHost 绑精确端口,boundPort 就是实际监听的口)
+        if (host != null && (hostListen != want || host!!.boundPort != settings.port)) stopListener()
         if (want == McpModes.Listen.Off) _state.value = McpServerState.Off
         val ok = want != McpModes.Listen.Off && (host != null || startServer(want))
         if (ok && usb.enabled.value) runCatching { usb.publish(host!!.boundPort) }.onFailure { Log.w(TAG, "cannot write USB connection info", it) }
@@ -193,12 +220,7 @@ class McpRuntime(
             onAction = McpModes.ACTION_USB_ON, offAction = McpModes.ACTION_USB_OFF, port = settings.port,
         )
         if (runCatching { f.readText() }.getOrNull() == text) return
-        val tmp = File(dir, f.name + ".tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(f)) {
-            f.delete()
-            check(tmp.renameTo(f)) { "rename failed" }
-        }
+        check(AtomicFiles.write(f, text, durable = false, move = AtomicFiles.Move.Rename, fallback = AtomicFiles.Fallback.DeleteAndRetry)) { "rename failed" }
     }
 
     /** 电脑上要跑的那条命令(设置页显示的就是它)。 */

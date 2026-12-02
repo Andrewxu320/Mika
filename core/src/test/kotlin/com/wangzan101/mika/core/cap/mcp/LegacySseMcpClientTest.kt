@@ -1,6 +1,7 @@
 package com.wangzan101.mika.core.cap.mcp
 
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -21,10 +22,14 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class LegacySseMcpClientTest {
     /** 极简的 2024-11-05 服务:GET 开 SSE,POST 回 202,响应从 SSE 推回来。 */
-    private class SseServer(private val strictIds: Boolean = false) : Closeable {
+    private class SseServer(
+        private val strictIds: Boolean = false,
+        private val pingBeforeCallResult: Boolean = false,
+    ) : Closeable {
         private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         private val pool = Executors.newCachedThreadPool()
         @Volatile private var sseOut: OutputStream? = null
@@ -112,6 +117,10 @@ class LegacySseMcpClientTest {
                 }
                 synchronized(this) {
                     sseOut?.let { stream ->
+                        // 先发一条和这次调用同 id 的服务端请求,再发真正的回复
+                        if (pingBeforeCallResult && method == "tools/call") {
+                            send(stream, "message", "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"ping\"}")
+                        }
                         send(stream, "message", response.toString())
                     }
                 }
@@ -158,6 +167,18 @@ class LegacySseMcpClientTest {
         }
     }
 
+    @Test(timeout = 20_000) fun serverRequestWithSameIdIsNotTakenAsReply() = runBlocking {
+        SseServer(pingBeforeCallResult = true).use { server ->
+            val endpoint = LegacySseMcpEndpoint.connect("legacy", server.url("/mcp"),
+                OkHttpClient(), timeoutSec = 5).getOrThrow()
+            try {
+                val result = endpoint.call("search", buildJsonObject {})
+                assertFalse(result.text, result.isError)
+                assertEquals("found", result.text)
+            } finally { endpoint.close() }
+        }
+    }
+
     @Test(timeout = 20_000) fun requestIdsRemainUniqueAfterHandshake() = runBlocking {
         SseServer(strictIds = true).use { server ->
             val endpoint = LegacySseMcpEndpoint.connect("strict", server.url("/mcp"),
@@ -169,6 +190,48 @@ class LegacySseMcpClientTest {
                     } }.forEach { assertEquals("found", it.await().text) }
                 }
             } finally { endpoint.close() }
+        }
+    }
+
+    @Test(timeout = 20_000) fun idleSseStreamOutlivesClientReadTimeout() = runBlocking {
+        SseServer().use { server ->
+            // 共享客户端的读超时比 server 的 timeoutSec 短;SSE 流空闲超过读超时后仍要能收到响应
+            val http = OkHttpClient.Builder().readTimeout(1, TimeUnit.SECONDS).build()
+            val endpoint = LegacySseMcpEndpoint.connect("idle", server.url("/mcp"), http, timeoutSec = 3).getOrThrow()
+            try {
+                delay(1_500)
+                val result = endpoint.call("search", buildJsonObject {})
+                assertFalse(result.text, result.isError)
+                assertEquals("found", result.text)
+            } finally { endpoint.close() }
+        }
+    }
+
+    @Test(timeout = 20_000) fun silentSseResponseFailsWithinTimeoutSec() = runBlocking {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            pool.submit {
+                val socket = server.accept()
+                socket.use {
+                    val reader = it.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                    while (!reader.readLine().isNullOrEmpty()) Unit
+                    Thread.sleep(10_000)
+                }
+            }
+            // 读超时远长于 timeoutSec;服务端不回响应头时,按 timeoutSec 失败
+            val http = OkHttpClient.Builder().readTimeout(60, TimeUnit.SECONDS).build()
+            val result = LegacySseMcpEndpoint.connect(
+                "silent", "http://127.0.0.1:${server.localPort}/mcp", http, timeoutSec = 1,
+            )
+            org.junit.Assert.assertTrue(result.isFailure)
+            org.junit.Assert.assertTrue(
+                result.exceptionOrNull()?.message.orEmpty(),
+                result.exceptionOrNull()?.message.orEmpty().contains("did not respond in time"),
+            )
+        } finally {
+            runCatching { server.close() }
+            pool.shutdownNow()
         }
     }
 

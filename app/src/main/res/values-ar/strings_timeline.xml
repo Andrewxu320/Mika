@@ -67,12 +67,12 @@
         <item quantity="other">%1$d خطوة</item>
     </plurals>
     <string name="timeline_criteria">ما الذي يُعدّ إنجازًا</string>
-    <string name="timeline_outcome">النتيجة</string>
     <string name="timeline_check">التحقق</string>
     <string name="timeline_duration">الوقت المستغرق</string>
     <string name="timeline_step_limit">الخطوات</string>
     <string name="timeline_step_limit_value">%1$d / %2$d</string>
     <string name="timeline_more">مزيد من التفاصيل</string>
+    <string name="timeline_cost">التكلفة</string>
     <string name="expand">توسيع</string>
     <string name="timeline_model_calls">استدعاءات النموذج</string>
     <plurals name="times">
@@ -102,12 +102,12 @@
         <item quantity="other">تمت المشاهدة %1$d مرة</item>
     </plurals>
     <string name="effect_small_change">تغيير طفيف</string>
-    <string name="timeline_hide_screen">إخفاء الشاشة</string>
-    <string name="timeline_show_screen">عرض الشاشة في ذلك الوقت</string>
     <string name="timeline_step_screen">الشاشة عند الخطوة %1$d</string>
     <string name="timeline_export">تصدير سجلات الاستخدام</string>
     <string name="timeline_export_hint">حفظ استخدام الرموز لكل رد من النموذج وأحداث ضغط السياق بصيغة JSONL.</string>
     <string name="timeline_exported">حُفظت سجلات الاستخدام</string>
     <string name="timeline_export_failed">تعذّر تصدير سجلات الاستخدام. تحقق من توفر السجل وإمكانية الكتابة إلى الوجهة.</string>
     <string name="timeline_running">قيد التشغيل</string>
+    <string name="timeline_token_budget">ميزانية Token</string>
+    <string name="timeline_token_budget_value">%1$s / %2$s</string>
 </resources>

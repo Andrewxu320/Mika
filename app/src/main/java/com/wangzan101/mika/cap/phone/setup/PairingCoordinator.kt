@@ -8,9 +8,11 @@ import android.os.SystemClock
 import android.util.Log
 import com.wangzan101.mika.cap.phone.a11y.ScreenAccessibility
 import com.wangzan101.mika.cap.phone.PhoneServices
-import com.wangzan101.mika.core.shell.BuiltinShellControl
-import com.wangzan101.mika.core.shell.PairingCode
-import com.wangzan101.mika.ui.PhoneSetupCopy
+import com.wangzan101.mika.core.device.shell.BuiltinShellControl
+import com.wangzan101.mika.core.device.shell.PairingCode
+import com.wangzan101.mika.settings.MikaPause
+import com.wangzan101.mika.settings.ui.PhoneSetupCopy
+import com.wangzan101.mika.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineStart
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -50,6 +53,8 @@ class PairingCoordinator(context: Context, private val control: BuiltinShellCont
      * (配对失效时是「配对失效了」,填错码后重填时是又响一次的输入框)。跟着状态更新通知也不在这时结束,见 [PairingNotice.follow]。
      */
     @Volatile private var submitted = false
+    /** 区分这次向导实际配过对和已配对的助手自行重连。 */
+    @Volatile private var pairingAttempted = false
 
     fun startRepair() { _repairing.value = true }
 
@@ -58,6 +63,7 @@ class PairingCoordinator(context: Context, private val control: BuiltinShellCont
     /** 开始一次配对:状态一变成「正在配对」就结束重新配对的等待(免得被运行中的旧状态抢先判成已完成)和填码后的等待([submitted])。 */
     suspend fun pair(code: String, port: Int?) = coroutineScope {
         Log.i(TAG, "pairing with ${if (port != null) "port $port" else "the found port"}")
+        pairingAttempted = true
         val job = launch(start = CoroutineStart.UNDISPATCHED) { control.startPairing(code, port) }
         _repairing.value = false
         submitted = false
@@ -67,6 +73,10 @@ class PairingCoordinator(context: Context, private val control: BuiltinShellCont
     /** 开始看着配对;已经在看就把时限从现在起重新算 [WINDOW_MS],不重来一遍(免得通知又从头弹)。 */
     @Synchronized
     fun begin() {
+        if (MikaPause.get(app).paused()) {
+            end()
+            return
+        }
         deadline.extend()
         control.startDiscovery()
         if (watch?.isActive == true) {
@@ -74,6 +84,7 @@ class PairingCoordinator(context: Context, private val control: BuiltinShellCont
             return
         }
         Log.i(TAG, "watching for pairing (status ${control.status.value}, accessibility ${ScreenAccessibility.instance.value != null})")
+        pairingAttempted = false
         watch = scope.launch {
             val reader = launch { PairingCodeReader.run(app, control, this@PairingCoordinator) }
             val notices = launch {
@@ -84,13 +95,17 @@ class PairingCoordinator(context: Context, private val control: BuiltinShellCont
                     val d = control.pairingDiscovery.value
                     val pending = submitted
                     val r = _repairing.value
-                    PairingNotice.follow(control.status.value, d, r, pending)
+                    PairingNotice.follow(control.status.value, d, r, pending, paused = MikaPause.get(app).paused())
                 }
                     .distinctUntilChanged()
                     .onEach { (notice, done) -> Log.i(TAG, "notice ${notice?.let { it::class.simpleName } ?: "none"} (discovery ${control.pairingDiscovery.value}, status ${control.status.value})${if (done) "; done" else ""}") }
                     .transformWhile { emit(it.first); !it.second }
                     // 状态一变就丢掉还没到点的弹出和再次提醒
-                    .collectLatest { notice -> notice?.let { post(it) } }
+                    .collectLatest { notice ->
+                        if (notice == null) return@collectLatest
+                        post(notice)
+                        if (notice == PairingNotice.Done && pairingAttempted) returnFromSettings()
+                    }
             }
             if (!deadline.await(notices)) {
                 Log.i(TAG, "stopped watching: no pairing within ${WINDOW_MS / 60_000} min")
@@ -100,6 +115,14 @@ class PairingCoordinator(context: Context, private val control: BuiltinShellCont
             reader.cancel()
             control.stopDiscovery()
         }
+    }
+
+    private suspend fun returnFromSettings(): Unit = withContext(Dispatchers.Main.immediate) {
+        val service = ScreenAccessibility.instance.value ?: return@withContext
+        if (!DeveloperOptionsNavigator.awaitSettingsAfterPairing(service)) return@withContext
+        runCatching {
+            service.startActivity(Intent(service, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { Log.w(TAG, "could not return to Mika after pairing", it) }
     }
 
     /** 发出 [notice];没人理就隔一阵再弹,次数有上限。 */
@@ -127,11 +150,11 @@ class PairingCoordinator(context: Context, private val control: BuiltinShellCont
     }
 
     @Synchronized
-    fun end() {
+    fun end(keepRepairing: Boolean = false) {
         if (watch?.isActive == true) Log.i(TAG, "stopped watching")
         watch?.cancel()
         watch = null
-        _repairing.value = false
+        if (!keepRepairing) _repairing.value = false
         control.stopDiscovery()
         cancelNotice()
     }

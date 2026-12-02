@@ -10,7 +10,7 @@ import com.wangzan101.mika.cap.phone.a11y.DeviceSupport.TEST_PACKAGE
 import com.wangzan101.mika.cap.phone.a11y.DeviceSupport.pollUntil
 import com.wangzan101.mika.cap.phone.a11y.DeviceSupport.sh
 import com.wangzan101.mika.cap.phone.shell.MainScreenWatch
-import com.wangzan101.mika.core.uistate.ActionResult
+import com.wangzan101.mika.core.screen.uistate.ActionResult
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -61,7 +61,7 @@ class MainScreenSpillDeviceTest {
             sh("dumpsys activity recents").lines().any { val l = it.trim(); l.startsWith("* Recent") && " A=" in l && l.substringAfter(" A=").substringAfter(':').startsWith(target) })
     }
 
-    private suspend fun spillPage(): com.wangzan101.mika.core.uistate.ScreenSnapshot {
+    private suspend fun spillPage(): com.wangzan101.mika.core.screen.uistate.ScreenSnapshot {
         screen.ensureDisplay()
         sh("am start --display ${agent.display.displayId} -n $TEST_PACKAGE/${SpillTestActivity::class.java.name} --es ${SpillTestActivity.EXTRA_TARGET} $target")
         val s = pollUntil(5_000) { runBlocking { screen.snapshot() }.takeIf { it.elements.any { e -> e.name == "open elsewhere" } } }
@@ -121,7 +121,7 @@ class MainScreenSpillDeviceTest {
                 .filter { it.clickable && it.name == label }
             val option = nodes.getOrNull(pick.toInt())
             assertNotNull("no option $pick: ${nodes.map { it.name }}", option)
-            sh("input tap ${option!!.centerX} ${option.centerY}")
+            assertTrue("option is under Mika's own window", DeviceSupport.tapAsUser(Display.DEFAULT_DISPLAY, option!!.centerX, option.centerY))
         }
         val settled = screen.awaitUserPick()
         // 选出来的要用户亲手处理:这时测试当用户点了继续

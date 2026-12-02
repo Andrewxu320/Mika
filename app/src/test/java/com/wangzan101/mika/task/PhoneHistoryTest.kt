@@ -1,6 +1,7 @@
 package com.wangzan101.mika.task
 
 import com.wangzan101.mika.chat.ConversationStore
+import com.wangzan101.mika.core.agent.DeskTurn
 import com.wangzan101.mika.core.agent.TaskState
 import com.wangzan101.mika.core.agent.Turn
 import com.wangzan101.mika.core.agent.AgentLoop
@@ -9,9 +10,9 @@ import com.wangzan101.mika.core.model.BearerToken
 import com.wangzan101.mika.core.model.Capabilities
 import com.wangzan101.mika.core.model.ResponsesModel
 import com.wangzan101.mika.cap.phone.a11y.LazyPhoneScreen
-import com.wangzan101.mika.core.record.RunEvent
+import com.wangzan101.mika.core.run.record.RunEvent
 import com.wangzan101.mika.core.remote.RemoteTask
-import com.wangzan101.mika.core.trace.TraceStore
+import com.wangzan101.mika.core.run.trace.TraceStore
 import com.wangzan101.mika.record.RunStore
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.runBlocking
@@ -39,6 +40,18 @@ class PhoneHistoryTest {
         assertEquals(listOf(null, true, false), turns.map { it.jsonObject["verified"]?.jsonPrimitive?.boolean })
     }
 
+    @Test fun deskRepliesAndReportsReachTheRemoteHistoryAsDone() {
+        // 前台回的话、前台的汇报都是办完了的回话;汇报那一轮没有用户的话;前台没回出来的一轮报没办成,原因是记下的 note
+        val store = conversations()
+        store.append("chat", Turn("帮我查下天气", "好,我让后台去查", DeskTurn.STATUS, runId = "desk:1"))
+        store.append("chat", Turn("", "天气查好了", DeskTurn.REPORT_STATUS, runId = "desk:2"))
+        store.append("chat", Turn("看看这个文件", "", DeskTurn.STATUS, note = "files_not_ready", runId = "desk:3"))
+        val turns = history().turns("chat", 0, 20)!!.getValue("turns").jsonArray.map { it.jsonObject }
+        assertEquals(listOf("done", "done", "failed"), turns.map { it.getValue("status").jsonPrimitive.content })
+        assertEquals(listOf("帮我查下天气", "", "看看这个文件"), turns.map { it.getValue("goal").jsonPrimitive.content })
+        assertEquals(listOf(null, null, "files_not_ready"), turns.map { it["reason"]?.jsonPrimitive?.content })
+    }
+
     @Test fun queuedCancellationsKeepSeparateRemoteIdsWithoutRunRecords() {
         val store = conversations()
         for (id in listOf("one", "two")) store.append("chat", Turn("repeat", "cancelled", "cancelled", remoteTaskId = id))
@@ -49,6 +62,29 @@ class PhoneHistoryTest {
         val turns = reader.turns("chat", 0, 20)!!.getValue("turns").jsonArray
         assertEquals(listOf("one", "two"), turns.map { it.jsonObject.getValue("source_task_id").jsonPrimitive.content })
         assertTrue(turns.none { "run_id" in it.jsonObject })
+    }
+
+    @Test fun archivedConversationsRemainInPagedHistoryAndCanBeRead() {
+        val store = conversations()
+        store.append("archived", Turn("old question", "old answer", "succeeded"))
+        store.append("active", Turn("new question", "new answer", "succeeded"))
+        assertTrue(tmp.root.resolve("conversations/archived.json").setLastModified(1_000L))
+        assertTrue(tmp.root.resolve("conversations/active.json").setLastModified(2_000L))
+        assertTrue(store.setArchived("archived", true, 3_000L))
+        val reader = PhoneHistory(store, runs(), traces(), { true })
+        val first = reader.conversations(0, 1)
+        val active = first.getValue("conversations").jsonArray.single().jsonObject
+        assertEquals("active", active.getValue("id").jsonPrimitive.content)
+        assertEquals(1, first.getValue("next_offset").jsonPrimitive.int)
+        assertFalse(active.getValue("archived").jsonPrimitive.boolean)
+        val second = reader.conversations(1, 1)
+        val archived = second.getValue("conversations").jsonArray.single().jsonObject
+        assertEquals("archived", archived.getValue("id").jsonPrimitive.content)
+        assertTrue(archived.getValue("archived").jsonPrimitive.boolean)
+        assertEquals(JsonNull, second.getValue("next_offset"))
+        assertEquals("old answer", reader.turns("archived", 0, 20)!!.getValue("turns").jsonArray.single().jsonObject.getValue("answer").jsonPrimitive.content)
+        assertTrue(store.setArchived("archived", false))
+        assertFalse(reader.conversations(1, 1).getValue("conversations").jsonArray.single().jsonObject.getValue("archived").jsonPrimitive.boolean)
     }
 
     @Test fun historyListReadsOnlyThePageAndReusesUnchangedConversationBodies() {
@@ -184,5 +220,23 @@ class PhoneHistoryTest {
         val record = reader.run("phone", "old-run", 0, 20)!!
         assertFalse(record.getValue("record_available").jsonPrimitive.boolean)
         assertFalse(record.getValue("trace_available").jsonPrimitive.boolean)
+    }
+
+    // 通知提醒那一轮列的是别的 App 的通知:经电脑端读历史时不给出这些字
+    @Test fun noticeTurnTextIsNotExported() {
+        val store = conversations()
+        store.append("talk", Turn("", "1. 微信 张三:明天来吗", "succeeded", runId = "notice:n1"))
+        store.append("talk", Turn("帮我回个好的", "已回复", "succeeded"))
+        val turns = history().turns("talk", 0, 20)!!.getValue("turns").jsonArray.map { it.jsonObject }
+        assertEquals(listOf("", "已回复"), turns.map { it.getValue("answer").jsonPrimitive.content })
+        assertEquals(listOf("", "帮我回个好的"), turns.map { it.getValue("goal").jsonPrimitive.content })
+        assertFalse(turns.toString().contains("张三"))
+    }
+
+    /** 交给电脑的历史是原字:小应用页面值的标记去掉。 */
+    @Test fun remoteHistoryGoalDropsPageValueMarks() {
+        conversations().append("mini", Turn("查 " + com.wangzan101.mika.core.miniapp.PageValues.mark("牛奶"), "好了", "succeeded"))
+        val turns = history().turns("mini", 0, 20)!!.getValue("turns").jsonArray
+        assertEquals("查 牛奶", turns.single().jsonObject.getValue("goal").jsonPrimitive.content)
     }
 }

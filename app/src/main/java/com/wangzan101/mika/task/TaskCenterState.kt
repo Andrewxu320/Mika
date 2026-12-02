@@ -3,12 +3,19 @@ package com.wangzan101.mika.task
 import android.graphics.Bitmap
 import com.wangzan101.mika.chat.SharedFile
 import com.wangzan101.mika.core.agent.TaskState
-import com.wangzan101.mika.core.record.RunEvent
+import com.wangzan101.mika.core.run.record.RunEvent
 import com.wangzan101.mika.core.remote.RemoteSteer
 import com.wangzan101.mika.takeover.Takeover
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
 
 /**
  * 任务进行中用户在同一对话里插的话:[Pending] 刚发出、还没送到任务,[Received] 任务的收件箱已收下(下一步就处理),
@@ -59,8 +66,8 @@ class SteerJoin {
     }
 }
 
-/** 进程内 TaskCenter 的展示状态，由 App 容器持有，Service 只是写入它的宿主。 */
-class TaskCenterState {
+/** 进程内 TaskCenter 的展示状态，由 App 容器持有，Service 只是写入它的宿主。[lowRam] 是低内存设备，任务总数上限按它定。 */
+class TaskCenterState(lowRam: Boolean) {
     val shownLock = Any()
     @Volatile var shownRun: TaskRun? = null
 
@@ -73,13 +80,12 @@ class TaskCenterState {
     fun run(conversationId: String): TaskRun? = _runs.value.firstOrNull { it.conversationId == conversationId }
     fun show(conversationId: String) { run(conversationId)?.show() }
 
-    @Volatile var secondDisplayFailed = false
-    val _parallelLimit = MutableStateFlow(ParallelLimit(1, null))
+    /**
+     * 任务总数上限(不是手机座位数):一建好就是这台设备的上限([TaskCapacity]),任务服务每次决定开始还是排队时照样写入;
+     * 前台据此预判派出的活开始还是排队,任务服务还没登记过任务时也是这个数。
+     */
+    val _parallelLimit = MutableStateFlow(ParallelLimit(TaskCapacity.max(lowRam), null))
     val parallelLimit: StateFlow<ParallelLimit> = _parallelLimit.asStateFlow()
-    fun markSecondDisplayFailed() {
-        secondDisplayFailed = true
-        _parallelLimit.value = ParallelLimit(1, ParallelCapability.SECOND_DISPLAY_FAILED)
-    }
 
     val _state = MutableStateFlow<TaskState>(TaskState.Idle)
     val state: StateFlow<TaskState> = _state.asStateFlow()
@@ -92,6 +98,17 @@ class TaskCenterState {
     val _runId = MutableStateFlow<String?>(null)
     val _sharedFiles = MutableStateFlow<List<SharedFile>>(emptyList())
     val sharedFiles: StateFlow<List<SharedFile>> = _sharedFiles.asStateFlow()
+    /** 显示中的任务到此刻生成的音频;结束时随这一轮存进对话。 */
+    val _audios = MutableStateFlow<List<com.wangzan101.mika.core.agent.GeneratedAudio>>(emptyList())
+    val audios: StateFlow<List<com.wangzan101.mika.core.agent.GeneratedAudio>> = _audios.asStateFlow()
+    /** 显示中的任务到此刻生成的图;结束时随这一轮存进对话。 */
+    val _photos = MutableStateFlow<List<com.wangzan101.mika.core.agent.GeneratedPhoto>>(emptyList())
+    val photos: StateFlow<List<com.wangzan101.mika.core.agent.GeneratedPhoto>> = _photos.asStateFlow()
+    /** 显示中的任务到此刻生成的视频;结束时随这一轮存进对话。 */
+    val _videos = MutableStateFlow<List<com.wangzan101.mika.core.agent.GeneratedVideo>>(emptyList())
+    val videos: StateFlow<List<com.wangzan101.mika.core.agent.GeneratedVideo>> = _videos.asStateFlow()
+    val _miniapps = MutableStateFlow<List<com.wangzan101.mika.core.miniapp.MiniAppMark>>(emptyList())
+    val miniapps: StateFlow<List<com.wangzan101.mika.core.miniapp.MiniAppMark>> = _miniapps.asStateFlow()
     val _endedRunId = MutableStateFlow<String?>(null)
     val endedRunId: StateFlow<String?> = _endedRunId.asStateFlow()
     val _endedRunIds = MutableStateFlow<Map<String, String?>>(emptyMap())
@@ -107,4 +124,20 @@ class TaskCenterState {
     val summarizing: StateFlow<Set<String>> = _summarizing.asStateFlow()
     val _frames = MutableStateFlow<Bitmap?>(null)
     val frames: StateFlow<Bitmap?> = _frames.asStateFlow()
+    /** 显示中任务的小窗输入口:只有建了虚拟屏、开着「直接操作」开关时才有,屏释放后回到 null。 */
+    val _pipInput = MutableStateFlow<com.wangzan101.mika.cap.phone.display.PipInput?>(null)
+    val pipInput: StateFlow<com.wangzan101.mika.cap.phone.display.PipInput?> = _pipInput.asStateFlow()
+    /** 显示中任务的小窗目标声音是否被用户恢复过:按钮据此显示「恢复声音」或「静音」。 */
+    val _pipSoundOn = MutableStateFlow(false)
+    val pipSoundOn: StateFlow<Boolean> = _pipSoundOn.asStateFlow()
 }
+
+/** 此刻有虚拟屏(或开着网页)的任务所在的会话;没人看时不跟。通话页的任务卡据此显示「看画面」。 */
+@OptIn(ExperimentalCoroutinesApi::class)
+fun TaskCenterState.screenConversations(scope: CoroutineScope): StateFlow<Set<String>> =
+    runs.flatMapLatest { list ->
+        if (list.isEmpty()) flowOf(emptySet())
+        else combine(list.map { run ->
+            combine(run.displayId, run.webOpen) { display, web -> run.conversationId.takeIf { display >= 0 || web } }
+        }) { ids -> ids.filterNotNull().toSet() }
+    }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptySet())

@@ -90,21 +90,29 @@ internal fun mcpPromptResult(result: JsonObject): McpResult {
 internal fun mcpToolResult(result: JsonObject): McpResult {
     val isError = (result["isError"] as? JsonPrimitive)?.booleanOrNull == true
     val content = result["content"] as? kotlinx.serialization.json.JsonArray
+    var hasText = false
     val text = content?.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
         when ((item["type"] as? JsonPrimitive)?.contentOrNull) {
-            "text" -> (item["text"] as? JsonPrimitive)?.contentOrNull
+            "text" -> (item["text"] as? JsonPrimitive)?.contentOrNull?.also { hasText = true }
             "resource" -> {
                 val resource = item["resource"] as? JsonObject
-                (resource?.get("text") as? JsonPrimitive)?.contentOrNull
-                    ?: (resource?.get("uri") as? JsonPrimitive)?.contentOrNull
+                ((resource?.get("text") as? JsonPrimitive)?.contentOrNull
+                    ?: (resource?.get("uri") as? JsonPrimitive)?.contentOrNull)?.also { hasText = true }
             }
             "image" -> (item["mimeType"] as? JsonPrimitive)?.contentOrNull?.let { "[image: $it]" } ?: "[image]"
+            "audio" -> (item["mimeType"] as? JsonPrimitive)?.contentOrNull?.let { "[audio: $it]" } ?: "[audio]"
+            "resource_link" -> (item["uri"] as? JsonPrimitive)?.contentOrNull?.let { "[resource_link: $it]" } ?: "[resource_link]"
             else -> null
         }
     }?.joinToString("\n").orEmpty()
     val structured = result["structuredContent"]
-    val full = if (text.isNotEmpty()) text else structured?.toString().orEmpty()
+    // 只有占位说明(图片、音频、资源链接)时,structuredContent 也一并给模型
+    val full = when {
+        text.isEmpty() -> structured?.toString().orEmpty()
+        hasText || structured == null -> text
+        else -> text + "\n" + structured
+    }
     val cost = (result["_meta"] as? JsonObject)?.get("costUnits")?.jsonPrimitive?.longOrNull ?: 0L
     return McpResult(full, isError = isError, costUnits = cost)
 }

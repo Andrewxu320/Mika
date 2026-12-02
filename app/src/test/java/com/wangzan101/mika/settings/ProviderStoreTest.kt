@@ -1,7 +1,12 @@
 package com.wangzan101.mika.settings
 
+import com.wangzan101.mika.core.proactive.ProactiveCall
+import com.wangzan101.mika.core.miniapp.PageValues
+import com.wangzan101.mika.core.screen.observation.Untrusted
+import com.wangzan101.mika.core.model.Author
 import com.wangzan101.mika.core.model.Capabilities
 import com.wangzan101.mika.core.model.ChatModel
+import com.wangzan101.mika.core.model.KeyPoolManager
 import com.wangzan101.mika.core.model.ListedModel
 import com.wangzan101.mika.core.model.Message
 import com.wangzan101.mika.core.model.ModelError
@@ -10,16 +15,26 @@ import com.wangzan101.mika.core.model.ModelProtocol
 import com.wangzan101.mika.core.model.ModelReply
 import com.wangzan101.mika.core.model.ModelRole
 import com.wangzan101.mika.core.model.ModelSession
+import com.wangzan101.mika.core.model.OpenAiServiceTier
+import com.wangzan101.mika.core.model.Part
+import com.wangzan101.mika.core.model.Role
 import com.wangzan101.mika.core.model.StopReason
 import com.wangzan101.mika.core.model.ToolSpec
+import com.wangzan101.mika.core.model.TtsCapabilities
 import com.wangzan101.mika.core.model.Usage
-import com.wangzan101.mika.core.usage.UsagePurpose
-import com.wangzan101.mika.core.usage.UsageSource
+import com.wangzan101.mika.core.search.GoogleGroundingSearch
+import com.wangzan101.mika.core.search.WebSearchResult
+import com.wangzan101.mika.core.model.usage.ProactiveBudget
+import com.wangzan101.mika.core.model.usage.UsageKey
+import com.wangzan101.mika.core.model.usage.UsageLedger
+import com.wangzan101.mika.core.model.usage.UsagePurpose
+import com.wangzan101.mika.core.model.usage.UsageSource
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -39,7 +54,9 @@ class ProviderStoreTest {
 
     private val setups = mutableListOf<ClientSetup>()
 
-    private fun store() = ProviderStore(tmp.root, AesGcmKeyCipher { key }, userAgent = "Mika/1.2.3") { cfg, apiKey, endpoint, setup ->
+    private fun store(dailyUsage: (String) -> Long = { 0L }) = ProviderStore(
+        tmp.root, AesGcmKeyCipher { key }, userAgent = "Mika/1.2.3", dailyUsage = dailyUsage,
+    ) { cfg, apiKey, endpoint, setup ->
         built += cfg to apiKey
         setups += setup
         endpoints += endpoint
@@ -54,14 +71,425 @@ class ProviderStoreTest {
 
     private val none = Capabilities(toolCalls = false, vision = false, contextTokens = 64_000, reasoning = false)
 
+    @Test fun nicknameSurvivesReloadAndIsNotPartOfProviderIdentity() {
+        val s = store()
+        val base = "https://api.deepseek.com"
+        val p = s.connect("DeepSeek", ProviderConfig.Kind.OpenAiCompat, base, "k1", emptyList(), nickname = "  Work  ")
+        assertEquals("Work", p.nickname)
+        // 再连同一家(换 Key、不填备注):还是这一家,备注留着,不新建
+        val again = s.connect("DeepSeek", ProviderConfig.Kind.OpenAiCompat, base, "k2", emptyList())
+        assertEquals(p.id, again.id)
+        assertEquals("Work", again.nickname)
+        assertEquals(1, s.providers.value.size)
+        // 填了别的备注也还是这一家,只是改了备注
+        val renamed = s.connect("DeepSeek", ProviderConfig.Kind.OpenAiCompat, base, null, emptyList(), nickname = "Home")
+        assertEquals(p.id, renamed.id)
+        assertEquals(1, s.providers.value.size)
+        assertEquals("k2", s.providerKey(p.id))
+
+        assertEquals("Home", store().provider(p.id)!!.nickname)
+        val raw = File(tmp.root, "providers.json").readText()
+        assertTrue(raw.contains("\"nickname\":\"Home\""))
+        assertFalse(raw.contains("k2"))
+    }
+
+    @Test fun setProviderNicknameCleansPersistsAndClears() {
+        val s = store()
+        val p = s.connect("DeepSeek", ProviderConfig.Kind.OpenAiCompat, "https://api.deepseek.com", "k", emptyList())
+        assertNull(p.nickname)
+        s.setProviderNickname(p.id, "  Personal\n ")
+        assertEquals("Personal", store().provider(p.id)!!.nickname)
+        s.setProviderNickname(p.id, "x".repeat(Provider.MAX_NICKNAME + 10))
+        assertEquals(Provider.MAX_NICKNAME, store().provider(p.id)!!.nickname!!.length)
+        s.setProviderNickname(p.id, "   ")
+        assertNull(store().provider(p.id)!!.nickname)
+        assertFalse(File(tmp.root, "providers.json").readText().contains("\"nickname\""))
+        assertEquals(p.id, store().provider(p.id)!!.id)
+        assertEquals("k", store().providerKey(p.id))
+    }
+
+    @Test fun providersFileWithoutNicknameStillLoadsAndBlankNicknameIsNull() {
+        val s = store()
+        val p = s.connect("DeepSeek", ProviderConfig.Kind.OpenAiCompat, "https://api.deepseek.com", "k", emptyList())
+        val file = File(tmp.root, "providers.json")
+        assertFalse(file.readText().contains("nickname"))
+        assertNull(store().provider(p.id)!!.nickname)
+        file.writeText(file.readText().replace("\"id\":\"${p.id}\"", "\"id\":\"${p.id}\",\"nickname\":\"  \""))
+        assertNull(store().provider(p.id)!!.nickname)
+        file.writeText(file.readText().replace("\"nickname\":\"  \"", "\"nickname\":7"))
+        assertNull(store().provider(p.id)!!.nickname)
+    }
+
+    @Test fun cleanNicknameCountsCodePoints() {
+        assertNull(Provider.cleanNickname(null))
+        assertNull(Provider.cleanNickname(" \t "))
+        val emoji = "😀".repeat(Provider.MAX_NICKNAME + 1)
+        val cut = Provider.cleanNickname(emoji)!!
+        assertEquals(Provider.MAX_NICKNAME, cut.codePointCount(0, cut.length))
+    }
+
+    @Test fun openAiServiceTiersSurviveReloadAndApplyPerProviderAndModel() {
+        val s = store()
+        val base = "https://api.openai.com/v1"
+        val api = s.connect("OpenAI", ProviderConfig.Kind.OpenAiResponses, base, "api-key",
+            listOf(ListedModel("gpt-x"), ListedModel("gpt-y")))
+        val plan = s.connect("ChatGPT", ProviderConfig.Kind.ChatGpt, base, null, listOf(ListedModel("gpt-x")))
+        assertTrue(s.use(ModelRole.Main, api.id, "gpt-x", none))
+        assertTrue(s.use(ModelRole.Light, plan.id, "gpt-x", none))
+        assertTrue(s.use(ModelRole.Vision, api.id, "gpt-y", none))
+        assertTrue(s.setModelServiceTier(api.id, "gpt-x", OpenAiServiceTier.Fast))
+        assertTrue(s.setModelServiceTier(plan.id, "gpt-x", OpenAiServiceTier.Ultrafast))
+
+        val reloaded = store()
+        reloaded.modelFor(ModelRole.Main)
+        reloaded.modelForRoleConfig(ModelRole.Light, reloaded.configFor(ModelRole.Light)!!.id)
+        reloaded.modelFor(ModelRole.Vision)
+        assertEquals(listOf(OpenAiServiceTier.Fast, OpenAiServiceTier.Ultrafast, null), setups.map { it.serviceTier })
+
+        assertTrue(reloaded.setModelServiceTier(api.id, "gpt-x", null))
+        store().modelFor(ModelRole.Main)
+        assertNull(setups.last().serviceTier)
+    }
+
+    @Test fun openAiServiceTierDoesNotApplyToThirdPartyEndpoints() {
+        val s = store()
+        val base = "https://api.openai.com/v1"
+        val thirdPartyEndpoint = ModelEndpoint(ModelProtocol.Responses, "https://other.test/v1")
+        val custom = s.connect("Custom", ProviderConfig.Kind.OpenAiResponses, thirdPartyEndpoint.baseUrl, null, emptyList())
+        assertFalse(s.setModelServiceTier(custom.id, "gpt-x", OpenAiServiceTier.Fast))
+
+        val direct = s.connect("OpenAI", ProviderConfig.Kind.OpenAiResponses, base, "api-key", emptyList())
+        assertTrue(s.use(ModelRole.Main, direct.id, "gpt-x", none))
+        assertTrue(s.setModelServiceTier(direct.id, "gpt-x", OpenAiServiceTier.Fast))
+        s.rememberModels(direct.id, listOf(ListedModel("gpt-x", endpoint = thirdPartyEndpoint)))
+        assertFalse(s.provider(direct.id)!!.supportsServiceTier("gpt-x"))
+        s.modelFor(ModelRole.Main)
+        assertNull(setups.last().serviceTier)
+    }
+
     /** 存一条配置并让它当主模型(没人用的配置会被清掉)。 */
     private fun ProviderStore.saveAsMain(c: ProviderConfig, apiKey: String?) {
         save(c, apiKey)
         assertTrue(choose(ModelRole.Main, RoleChoice.Model(c.id)))
     }
 
+    // ---------- 主模型备援链(项目 3) ----------
+
+    @Test fun mainFallbackGapSlotAppendsAtEnd() {
+        val s = store()
+        s.save(cfg("a"), "sk-a")
+        assertTrue(s.setMainFallback(1, "a"))
+        assertEquals(listOf("a"), s.roles.value.mainFallbacks)
+    }
+
+    @Test fun mainFallbackAppendReplaceAndClear() {
+        val s = store()
+        s.save(cfg("a"), "sk-a")
+        assertTrue(s.setMainFallback(0, "a"))
+        s.save(cfg("b"), "sk-b")
+        assertTrue(s.setMainFallback(1, "b"))
+        assertEquals(listOf("a", "b"), s.roles.value.mainFallbacks)
+        s.save(cfg("c"), "sk-c")
+        assertTrue(s.setMainFallback(0, "c"))
+        assertEquals(listOf("c", "b"), s.roles.value.mainFallbacks)
+        assertTrue(s.setMainFallback(0, null))
+        assertEquals(listOf("b"), s.roles.value.mainFallbacks)
+    }
+
+    @Test fun mainFallbackMoveDedupes() {
+        val s = store()
+        s.save(cfg("a"), "sk-a")
+        assertTrue(s.setMainFallback(0, "a"))
+        s.save(cfg("b"), "sk-b")
+        assertTrue(s.setMainFallback(1, "b"))
+        assertTrue(s.setMainFallback(0, "b"))
+        assertEquals(listOf("b", "a"), s.roles.value.mainFallbacks)
+        assertTrue(s.setMainFallback(1, "b"))
+        assertEquals(listOf("a", "b"), s.roles.value.mainFallbacks)
+    }
+
+    @Test fun movedFallbacksIsBoundedAndKeepsOthersInOrder() {
+        val chain = listOf("a", "b", "c")
+        assertEquals(listOf("b", "a", "c"), movedFallbacks(chain, 1, 0))
+        assertEquals(listOf("a", "c", "b"), movedFallbacks(chain, 1, 2))
+        assertEquals(listOf("b", "c", "a"), movedFallbacks(chain, 0, 2))
+        assertEquals(chain, movedFallbacks(chain, 1, 1))
+        assertNull(movedFallbacks(chain, 0, -1))
+        assertNull(movedFallbacks(chain, 2, 3))
+        assertNull(movedFallbacks(chain, -1, 0))
+        assertNull(movedFallbacks(emptyList<String>(), 0, 0))
+    }
+
+    @Test fun moveFallbackPersistsAndOnlyTouchesThatRole() {
+        val s = store()
+        s.saveAsMain(cfg("m"), "sk-m")
+        // 没人用的配置下一次写入时会被清掉:存一个、马上放进链
+        listOf("a", "b", "c").forEachIndexed { i, id -> s.save(cfg(id), "sk-$id"); assertTrue(s.setFallback(ModelRole.Main, i, id)) }
+        listOf("va", "vb").forEachIndexed { i, id ->
+            s.save(cfg(id, vision = true), "sk-$id"); assertTrue(s.setFallback(ModelRole.Vision, i, id))
+        }
+        assertTrue(s.setFallback(ModelRole.Light, 0, "a"))
+        assertTrue(s.setFallback(ModelRole.Light, 1, "b"))
+
+        assertTrue(s.moveFallback(ModelRole.Main, 2, 1))
+        assertEquals(listOf("a", "c", "b"), s.roles.value.fallbacks(ModelRole.Main))
+        assertEquals(listOf("va", "vb"), s.roles.value.fallbacks(ModelRole.Vision))
+        assertEquals(listOf("a", "b"), s.roles.value.fallbacks(ModelRole.Light))
+
+        assertTrue(s.moveFallback(ModelRole.Light, 0, 1))
+        assertEquals(listOf("b", "a"), s.roles.value.fallbacks(ModelRole.Light))
+        assertEquals(listOf("a", "c", "b"), s.roles.value.fallbacks(ModelRole.Main))
+
+        // 越界什么也不改
+        assertFalse(s.moveFallback(ModelRole.Vision, 1, 2))
+        assertFalse(s.moveFallback(ModelRole.Main, -1, 0))
+        assertEquals(listOf("va", "vb"), s.roles.value.fallbacks(ModelRole.Vision))
+
+        val reloaded = store()
+        assertEquals(listOf("a", "c", "b"), reloaded.roles.value.fallbacks(ModelRole.Main))
+        assertEquals(listOf("va", "vb"), reloaded.roles.value.fallbacks(ModelRole.Vision))
+        assertEquals(listOf("b", "a"), reloaded.roles.value.fallbacks(ModelRole.Light))
+    }
+
+    @Test fun mainFallbackRejectsUnknownConfig() {
+        val s = store()
+        assertFalse(s.setMainFallback(0, "nope"))
+        assertEquals(emptyList<String>(), s.roles.value.mainFallbacks)
+    }
+
+    // ---------- 密钥池接线:401/403 标耗尽、429 冷却 ----------
+
+    /** 真接线(不换 buildModel):401 的坏 key 在池里被标耗尽,不再被轮询选中;好 key 接手完成请求。 */
+    @Test fun authFailureMarksKeyExhaustedThroughWiredModel() = runTest {
+        val server = MockWebServer().also { it.start() }
+        try {
+            server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"message":"bad key"}}"""))
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json")
+                .setBody("""{"choices":[{"message":{"content":"hi"}}]}"""))
+            val s = ProviderStore(tmp.root, AesGcmKeyCipher { key }, userAgent = "Mika/1.2.3")
+            val c = cfg("auth-x").copy(baseUrl = server.url("/v1").toString().trimEnd('/'))
+            s.saveAsMain(c, "sk-bad, sk-good")
+            val pid = s.list().first { it.id == c.id }.providerId
+            try {
+                val m = s.modelForConfig(c.id)!!
+                val reply = m.complete("s", listOf(Message(Role.User, listOf(Part.Text("hi")), Author.Mika)), emptyList())
+                assertEquals("hi", reply.parts.filterIsInstance<Part.Text>().joinToString("") { it.text })
+                // 轮询位置跨注册保留(#757):先后两棒各用一把,不假设哪把先跑
+                val first = server.takeRequest().getHeader("Authorization")
+                val second = server.takeRequest().getHeader("Authorization")
+                assertNotEquals(first, second)
+                assertEquals(setOf("Bearer sk-bad", "Bearer sk-good"), setOf(first, second))
+                // 401 的那把已标耗尽:池里只剩接手的那把可用,轮询不会再选回去
+                assertEquals(2, KeyPoolManager.shared.keyCount(pid))
+                assertEquals(1, KeyPoolManager.shared.activeKeyCount(pid))
+                assertEquals(second?.removePrefix("Bearer "), KeyPoolManager.shared.getActiveKey(pid))
+            } finally {
+                KeyPoolManager.shared.reset(pid)
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    /**
+     * 真接线:小应用页面填进目标的值存的是原字加看不见的标记,只在发给服务商的这一处包成不可信数据;
+     * 用 store 建的哪个模型都一样,发出去的请求里没有标记字符。
+     */
+    @Test fun pageValuesAreWrappedOnlyOnTheWayToTheProvider() = runTest {
+        val server = MockWebServer().also { it.start() }
+        try {
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json")
+                .setBody("""{"choices":[{"message":{"content":"ok"}}]}"""))
+            val s = ProviderStore(tmp.root, AesGcmKeyCipher { key }, userAgent = "Mika/1.2.3")
+            val c = cfg("page-x").copy(baseUrl = server.url("/v1").toString().trimEnd('/'))
+            s.saveAsMain(c, "sk-a")
+            val asked = "查 " + PageValues.mark("牛奶") + " 的价格"
+            s.modelForConfig(c.id)!!.complete("s", listOf(Message(Role.User, listOf(Part.Text(asked)), Author.User)), emptyList())
+            val body = server.takeRequest().body.readUtf8()
+            val wrapped = kotlinx.serialization.json.JsonPrimitive("查 " + Untrusted.wrap("牛奶", PageValues.SOURCE) + " 的价格").toString()
+            assertTrue(body, wrapped in body)
+            assertFalse(body, PageValues.OPEN in body || PageValues.CLOSE in body)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun mainFallbackRejectsSlotAtMax() {
+        // 位子只有 0..MAX-1(UI 也只显示这些):slot == MAX 要拒(MK-1 B-D3)。
+        val s = store()
+        s.save(cfg("a"), "sk-a")
+        assertFalse(s.setMainFallback(MAX_MAIN_FALLBACKS, "a"))
+        assertEquals(emptyList<String>(), s.roles.value.mainFallbacks)
+    }
+
+    @Test fun mainFallbackChainSkipsMainItself() {
+        // 旧设定若把主模型自己排进备援,组链时略过(MK-1 B-D2)。
+        // 顺序要注意:setMainFallback 会 prune 掉还没被引用的配置,所以先把 a 排上再存 b。
+        val s = store()
+        s.saveAsMain(cfg("a"), "sk-a")
+        assertTrue(s.setMainFallback(0, "a"))
+        s.save(cfg("b"), "sk-b")
+        assertTrue(s.setMainFallback(1, "b"))
+        val (models, _) = s.mainFallbackChain()
+        assertEquals(1, models.size)
+    }
+
+    @Test fun fallbackChainIdentifiesProvidersWithTheSameDisplayNameSeparately() {
+        val s = store()
+        val primary = connected(s, name = "Gateway")
+        val backup = s.connect("Gateway", ProviderConfig.Kind.OpenAiCompat,
+            "https://backup.test/v1", "backup-key", listOf(ListedModel("m1")))
+        s.use(ModelRole.Main, primary.id, "m1", none)
+        s.use(ModelRole.Light, backup.id, "m1", none)
+        assertTrue(s.setMainFallback(0, s.configFor(ModelRole.Light)!!.id))
+
+        assertEquals(listOf(backup.id), s.mainFallbackChain().second)
+    }
+
+    @Test fun isMainModelMatchesCurrentMain() {
+        // 手填备援时挡主模型自己,靠这个判断(MK-1 D1)。
+        val s = store()
+        val p = connected(s)
+        s.use(ModelRole.Main, p.id, "m1", none)
+        assertTrue(s.isMainModel(p.id, "m1"))
+        assertFalse(s.isMainModel(p.id, "m2"))
+        assertFalse(s.isMainModel("nope", "m1"))
+    }
+
+    @Test fun choosingFallbackAsMainClearsItFromFallbacks() {
+        // 把备援改选为主模型:它不能同时留在备援链里(MK-1 D2)。
+        val s = store()
+        val p = connected(s)
+        s.use(ModelRole.Main, p.id, "m1", none)
+        val fbId = s.ensureConfigId(p.id, "m2", none)!!
+        assertTrue(s.setMainFallback(0, fbId))
+        assertTrue(s.use(ModelRole.Main, p.id, "m2", none))
+        assertEquals(emptyList<String>(), s.roles.value.mainFallbacks)
+    }
+
+    @Test fun storedMainDuplicateClearedOnReload() {
+        // 旧文件里主模型自己排在备援链里:重新载入时清掉,界面与实际链一致(MK-1 D2)。
+        val s = store()
+        s.saveAsMain(cfg("a"), "sk-a")
+        assertTrue(s.setMainFallback(0, "a"))
+        s.save(cfg("b"), "sk-b")
+        assertTrue(s.setMainFallback(1, "b"))
+        val reopened = store()
+        assertEquals(listOf("b"), reopened.roles.value.mainFallbacks)
+    }
+
+    @Test fun settingMainAsFallbackIsDroppedImmediately() {
+        // 任何路径把主模型写进备援位,存的当下就清掉,不等下次载入(审 T-1112-74a8f2 D2)。
+        val s = store()
+        s.saveAsMain(cfg("a"), "sk-a")
+        assertTrue(s.setMainFallback(0, "a"))
+        assertTrue(s.roles.value.mainFallbacks.isEmpty())
+    }
+
+    @Test fun fallbackInheritsMainReasoningEffortWhenSupported() {
+        // 主模型设了思考强度、备援写明支持同一档:建备援时带上(MK-1 B-D1)。
+        val s = store()
+        val mainP = s.connect("MainP", ProviderConfig.Kind.OpenAiCompat, "https://mainp.test/v1", "k",
+            listOf(ListedModel("m1", reasoningEfforts = listOf("low", "high"))))
+        s.use(ModelRole.Main, mainP.id, "m1", none)
+        assertTrue(s.setReasoningEffort(ModelRole.Main, "high"))
+        val fbP = s.connect("FbP", ProviderConfig.Kind.OpenAiCompat, "https://fbp.test/v1", "k",
+            listOf(ListedModel("m9", reasoningEfforts = listOf("low", "high"))))
+        val fbId = s.ensureConfigId(fbP.id, "m9", none)!!
+        assertTrue(s.setMainFallback(0, fbId))
+        setups.clear()
+        s.modelForConfig(fbId)
+        assertEquals("high", setups.last().reasoningEffort)
+    }
+
+    @Test fun fallbackOmitsMainReasoningEffortWhenUnsupported() {
+        // 备援没写明支持主模型那个档位:不带,用它自己的默认,不能让请求因参数被拒(MK-1 B-D1)。
+        val s = store()
+        val mainP = s.connect("MainP", ProviderConfig.Kind.OpenAiCompat, "https://mainp.test/v1", "k",
+            listOf(ListedModel("m1", reasoningEfforts = listOf("low", "high"))))
+        s.use(ModelRole.Main, mainP.id, "m1", none)
+        assertTrue(s.setReasoningEffort(ModelRole.Main, "high"))
+        val fbP = s.connect("FbP", ProviderConfig.Kind.OpenAiCompat, "https://fbp.test/v1", "k",
+            listOf(ListedModel("m9", reasoningEfforts = listOf("low"))))
+        val fbId = s.ensureConfigId(fbP.id, "m9", none)!!
+        assertTrue(s.setMainFallback(0, fbId))
+        setups.clear()
+        s.modelForConfig(fbId)
+        assertNull(setups.last().reasoningEffort)
+    }
+
     private fun connected(s: ProviderStore, name: String = "P", key: String = "k") =
         s.connect(name, ProviderConfig.Kind.OpenAiCompat, "https://${name.lowercase()}.test/v1", key, listOf(ListedModel("m1"), ListedModel("m2")))
+
+    @Test fun overlappingLegacyRolesSurviveRestartAndRefreshUntilTheUserChooses() {
+        val s = store()
+        val provider = connected(s)
+        assertTrue(s.use(ModelRole.Main, provider.id, "m1", none))
+        assertTrue(s.use(ModelRole.Vision, provider.id, "m2", none))
+        val existing = File(tmp.root, "providers.json")
+        val stored = existing.readText()
+        val entryStart = "\"id\":\"${provider.id}\",\"name\""
+        assertTrue(entryStart in stored)
+        existing.writeText(stored.replace(entryStart, "\"ttsModels\":[\"m1\"],$entryStart"))
+
+        val reopened = store()
+        // 旧 ttsModels 字段仍作为遗留数据可读;不再按它过滤运行时的用途
+        assertEquals(setOf("m1"), reopened.provider(provider.id)?.ttsModels)
+        reopened.rememberModels(provider.id, listOf(ListedModel("m1"), ListedModel("m2")))
+        assertEquals("m1", reopened.configFor(ModelRole.Main)?.model)
+        assertEquals("m2", reopened.configFor(ModelRole.Vision)?.model)
+        assertEquals(reopened.roles.value, store().roles.value)
+    }
+
+    @Test fun ttsAdapterBuildsForAnyNonBlankModel() {
+        val s = store()
+        val p = connected(s)
+        val choice = VoiceChoice(p.id, " manual-tts ", TtsProtocol.OpenAiSpeech)
+        val capabilities = TtsCapabilities()
+        // 不再要求模型标为 TTS;模型名去空格后直接建
+        assertEquals("manual-tts", s.ttsModel(choice, capabilities)?.name)
+        assertEquals("m1", s.ttsModel(choice.copy(model = "m1"), capabilities)?.name)
+    }
+
+    /** 地址读回来不合法(手改过的文件):不建朗读模型、不抛,试听和朗读按没选处理。 */
+    @Test fun ttsAdapterIsNullForAnInvalidBaseUrl() {
+        val s = store()
+        val p = connected(s)
+        val file = File(tmp.root, "providers.json")
+        file.writeText(file.readText().replace("https://p.test/v1", "not a url"))
+        val reopened = store()
+        assertEquals("not a url", reopened.provider(p.id)?.baseUrl)
+        assertNull(reopened.ttsModel(VoiceChoice(p.id, "tts-1", TtsProtocol.OpenAiSpeech), TtsCapabilities()))
+        assertNull(reopened.ttsModel(VoiceChoice(p.id, "tts-1", TtsProtocol.GeminiTts), TtsCapabilities()))
+    }
+
+    /** 文件里已有的空手填名读入时丢掉。 */
+    @Test fun blankTypedModelsAreDroppedOnRead() {
+        val s = store()
+        val p = connected(s)
+        s.markTyped(p.id, "manual-tts")
+        val file = File(tmp.root, "providers.json")
+        file.writeText(file.readText().replace("\"typedModels\":[\"manual-tts\"]", "\"typedModels\":[\"\",\" \",\"manual-tts\"]"))
+        assertEquals(setOf("manual-tts"), store().provider(p.id)?.typedModels)
+    }
+
+    @Test fun keyChangeInvalidatesAllowanceForOnlyThatProvider() {
+        val store = store()
+        val first = connected(store)
+        val other = connected(store, "Other")
+        val revisions = store.providerKeyRevisions.value
+        val providers = store.providers.value
+
+        store.updateProviderKey(first.id, "new-key")
+
+        assertEquals(providers, store.providers.value)
+        assertEquals(revisions.getValue(first.id) + 1, store.providerKeyRevisions.value[first.id])
+        assertEquals(revisions[other.id], store.providerKeyRevisions.value[other.id])
+        assertNull(store.allowanceKey(first, revisions.getValue(first.id)))
+        assertEquals("new-key", store.allowanceKey(first, store.providerKeyRevisions.value.getValue(first.id)))
+        store.removeProvider(first.id)
+        assertNull(store.providerKeyRevisions.value[first.id])
+    }
 
     // ---------- 用途的选择 ----------
 
@@ -108,6 +536,19 @@ class ProviderStoreTest {
         assertEquals(saved, reloaded.provider(first.id)!!.contextSettings["m1"])
         reloaded.modelFor(ModelRole.Main)
         assertEquals(600, setups.last().readTimeoutSeconds)
+    }
+
+    /** 小应用 ai 的静默上限按实际用的模型来：没配读超时是默认的 120 秒，配了就是配的那个；没模型就没有。 */
+    @Test fun readTimeoutForARoleFollowsTheModelItResolvesTo() {
+        val s = store()
+        assertNull(s.readTimeoutMsFor(ModelRole.Main))
+        val first = connected(s)
+        s.use(ModelRole.Main, first.id, "m1", none)
+        assertEquals(120_000L, s.readTimeoutMsFor(ModelRole.Main))
+        assertTrue(s.setModelContext(s.configFor(ModelRole.Main)!!.id, ModelContextSettings(readTimeoutSeconds = 600)))
+        assertEquals(600_000L, s.readTimeoutMsFor(ModelRole.Main))
+        // 轻量没单独配时跟着主模型
+        assertEquals(600_000L, s.readTimeoutMsFor(ModelRole.Light))
     }
 
     @Test fun configuredReadTimeoutAppliesToTheRealHttpClient() = runTest {
@@ -235,7 +676,7 @@ class ProviderStoreTest {
         // 不再有「主模型能看图就兼任看图」的隐含规则
         assertNull(s.configFor(ModelRole.Vision))
         val m = s.modelFor(ModelRole.Main)
-        assertEquals("套上计量后能力照旧", cfg("a", vision = true).capabilities, m?.capabilities)
+        assertEquals("套上计量后能力照旧(临时:每 16 轮折一次)", cfg("a", vision = true).capabilities.copy(compactionEveryRounds = TEMP_COMPACTION_EVERY_ROUNDS), m?.capabilities)
         assertEquals("a" to "sk-a", built.single().first.id to built.single().second)
     }
 
@@ -739,6 +1180,13 @@ class ProviderStoreTest {
         assertTrue(r.sameModel(ModelRole.Main, ModelRole.Vision))
         assertTrue(RoleChoices(main = "a").sameModel(ModelRole.Main, ModelRole.Light))
         assertFalse(RoleChoices().sameModel(ModelRole.Main, ModelRole.Light))
+        // 主模型是组:轻量用主模型时算同一个,轻量另选了模型或别的组不算
+        assertTrue(RoleChoices(mainGroup = "g").sameModel(ModelRole.Main, ModelRole.Light))
+        assertFalse(RoleChoices(mainGroup = "g", light = RoleChoice.Model("b")).sameModel(ModelRole.Main, ModelRole.Light))
+        assertFalse(RoleChoices(mainGroup = "g", light = RoleChoice.Group("h")).sameModel(ModelRole.Main, ModelRole.Light))
+        assertTrue(RoleChoices(mainGroup = "g", light = RoleChoice.Group("g")).sameModel(ModelRole.Main, ModelRole.Light))
+        assertFalse(RoleChoices(main = "a", light = RoleChoice.Group("g")).sameModel(ModelRole.Main, ModelRole.Light))
+        assertFalse(RoleChoices(mainGroup = "g").sameModel(ModelRole.Main, ModelRole.Vision))
         assertEquals(setOf("a", "b"), r.referenced)
         assertNull(RoleChoices().resolve(ModelRole.Light))
         assertNull(r.with(ModelRole.Light, RoleChoice.Off))
@@ -958,6 +1406,449 @@ class ProviderStoreTest {
         )
         assertEquals(Usage(3, 2), seen.first().second)
     }
+
+    @Test fun dailyTokenBudgetPersistsClearsAndRejectsInvalidValues() {
+        val s = store()
+        val p = connected(s)
+        assertNull(s.provider(p.id)!!.dailyTokenBudget)
+        assertTrue(s.setDailyTokenBudget(p.id, 10_000))
+        assertEquals(10_000L, store().provider(p.id)!!.dailyTokenBudget)
+        for (invalid in listOf(0L, 9_999L, 100_000_001L)) {
+            assertFalse(s.setDailyTokenBudget(p.id, invalid))
+            assertEquals(10_000L, s.provider(p.id)!!.dailyTokenBudget)
+        }
+        assertTrue(s.setDailyTokenBudget(p.id, null))
+        assertNull(store().provider(p.id)!!.dailyTokenBudget)
+        assertFalse(s.setDailyTokenBudget("missing", 10_000))
+    }
+
+    @Test fun malformedSavedDailyBudgetLoadsAsUnlimited() {
+        val s = store()
+        val p = connected(s)
+        assertTrue(s.setDailyTokenBudget(p.id, 10_000))
+        val file = File(tmp.root, "providers.json")
+        file.writeText(file.readText().replace("\"dailyTokenBudget\":10000", "\"dailyTokenBudget\":1"))
+        assertNull(store().provider(p.id)!!.dailyTokenBudget)
+    }
+
+    @Test fun failedDailyBudgetSaveLeavesTheActiveAndPersistedValuesAlone() {
+        val s = store()
+        val p = connected(s)
+        assertTrue(s.setDailyTokenBudget(p.id, 10_000))
+        val blocked = File(tmp.root, "providers.json.tmp")
+        assertTrue(blocked.mkdir())
+        assertFalse(s.setDailyTokenBudget(p.id, 20_000))
+        assertEquals(10_000L, s.provider(p.id)!!.dailyTokenBudget)
+        assertTrue(blocked.delete())
+        assertEquals(10_000L, store().provider(p.id)!!.dailyTokenBudget)
+    }
+
+    @Test fun dailyBudgetRejectsOnlyItsOwnProviderWithoutAffectingOtherCalls() = runTest {
+        val used = mutableMapOf<String, Long>()
+        val seen = mutableListOf<UsageSource>()
+        val s = ProviderStore(
+            tmp.root, AesGcmKeyCipher { key }, dailyUsage = { used[it] ?: 0 },
+            usage = { source, _ -> seen += source },
+        ) { cfg, _, _, _ -> FakeModel(cfg.capabilities) }
+        val limited = connected(s, name = "Limited")
+        val available = connected(s, name = "Available")
+        s.use(ModelRole.Main, limited.id, "m1", none)
+        s.use(ModelRole.Light, available.id, "m1", none)
+        assertTrue(s.setDailyTokenBudget(limited.id, 10_000))
+        assertTrue(s.setDailyTokenBudget(available.id, 10_000))
+        used[limited.id] = 10_000
+        used[available.id] = 9_999
+
+        try {
+            s.modelFor(ModelRole.Main)!!.complete("s", emptyList(), emptyList())
+            fail("达到每日预算的服务商应停止下一次请求")
+        } catch (e: ModelError.DailyBudgetExceeded) {
+            assertEquals("Limited", e.providerName)
+            assertEquals(limited.id, e.providerId)
+            assertEquals(10_000L, e.limit)
+            assertEquals(10_000L, e.used)
+        }
+        assertTrue("拒绝时不记一笔不存在的调用", seen.isEmpty())
+        s.modelFor(ModelRole.Light)!!.complete("s", emptyList(), emptyList())
+        assertEquals(listOf(available.id), seen.map { it.providerId })
+    }
+
+    /** 主动能力和服务商各有各的预算:用真的账本记账、也从它查当天用量。 */
+    private class Budgets(dir: File) {
+        var clock = java.time.Instant.parse("2026-11-10T04:00:00Z").toEpochMilli()
+        val ledger = UsageLedger(File(dir, "usage.json"), now = { clock }, flushDelayMs = 60_000, zone = { java.time.ZoneOffset.UTC })
+        var proactiveLimit = ProactiveBudget.DEFAULT_DAILY_LIMIT
+    }
+
+    private fun budgeted(b: Budgets) = ProviderStore(
+        tmp.root, AesGcmKeyCipher { key }, usage = b.ledger, dailyUsage = b.ledger::providerTokensToday,
+        proactiveUsage = b.ledger::proactiveTokensToday, proactiveLimit = { b.proactiveLimit },
+        proactiveCalls = b.ledger::proactiveCallsToday,
+    ) { cfg, _, _, _ -> FakeModel(cfg.capabilities) }
+
+    @Test fun proactiveCallIgnoresTheProviderDailyBudgetAndDoesNotCountTowardsIt() = runTest {
+        val b = Budgets(tmp.newFolder())
+        val s = budgeted(b)
+        val p = connected(s)
+        s.use(ModelRole.Main, p.id, "m1", none)
+        assertTrue(s.setDailyTokenBudget(p.id, 10_000))
+        b.ledger.record(UsageSource(p.id, "P", "m1", UsagePurpose.Main), Usage(10_000, 0))
+
+        try {
+            s.modelFor(ModelRole.Main)!!.complete("s", emptyList(), emptyList())
+            fail("服务商今天的预算已用完")
+        } catch (_: ModelError.DailyBudgetExceeded) {}
+        s.proactiveModel()!!.complete("s", emptyList(), emptyList())
+
+        assertEquals("主动能力的用量不动服务商的「今日已用」", 10_000L, b.ledger.providerTokensToday(p.id))
+        assertEquals(5L, b.ledger.proactiveTokensToday())
+        val proactive = b.ledger.snapshot().rows.single { it.key.purpose == UsagePurpose.Proactive }
+        assertEquals("轻量用主模型时记在主模型那条配置名下", UsageKey(p.id, "m1", UsagePurpose.Proactive), proactive.key)
+    }
+
+    @Test fun exhaustedProactiveBudgetRefusesOnlyProactiveCalls() = runTest {
+        val b = Budgets(tmp.newFolder())
+        val s = budgeted(b)
+        val p = connected(s)
+        s.use(ModelRole.Main, p.id, "m1", none)
+        s.use(ModelRole.Light, p.id, "m2", none)
+        assertTrue(s.setDailyTokenBudget(p.id, 10_000))
+        b.proactiveLimit = 10_000
+        // 另一家记的主动能力用量也算在同一份预算里
+        b.ledger.record(UsageSource("other", "O", "x", UsagePurpose.Proactive), Usage(10_000, 0))
+        val before = b.ledger.snapshot()
+
+        try {
+            s.proactiveModel()!!.complete("s", emptyList(), emptyList())
+            fail("主动能力今天的预算已用完")
+        } catch (e: ModelError.ProactiveBudgetExceeded) {
+            assertEquals(10_000L, e.limit)
+            assertEquals(10_000L, e.used)
+        }
+        assertEquals("拒绝时不记一笔不存在的调用", before, b.ledger.snapshot())
+
+        s.modelFor(ModelRole.Main)!!.complete("s", emptyList(), emptyList())
+        assertEquals(5L, b.ledger.providerTokensToday(p.id))
+
+        // 第二天恢复
+        b.clock += 24 * UsageLedger.HOUR_MS
+        s.proactiveModel()!!.complete("s", emptyList(), emptyList())
+        assertEquals("轻量模型选了 m2 就用 m2", "m2", b.ledger.snapshot().rows.last { it.key.purpose == UsagePurpose.Proactive && it.key.providerId == p.id }.key.model)
+    }
+
+    /** 服务商不报用量时 Token 数不涨,靠请求次数的上限停下(默认 20 万 Token 时是 800 次);主模型的调用不受影响。 */
+    @Test fun proactiveCallsStopAtTheDailyCallLimitWhenNoUsageIsReported() = runTest {
+        val b = Budgets(tmp.newFolder())
+        val s = budgeted(b)
+        val p = connected(s)
+        s.use(ModelRole.Main, p.id, "m1", none)
+        val cap = ProactiveBudget.callLimit(b.proactiveLimit)
+        assertEquals(800L, cap)
+        repeat(cap.toInt()) {
+            b.ledger.record(UsageSource(p.id, "P", "m1", UsagePurpose.Proactive), null)
+        }
+        assertEquals(0L, b.ledger.proactiveTokensToday())
+        assertEquals(cap, b.ledger.proactiveCallsToday())
+
+        try {
+            s.proactiveModel()!!.complete("s", emptyList(), emptyList())
+            fail("主动能力今天的请求次数已到上限")
+        } catch (e: ModelError.ProactiveBudgetExceeded) {
+            assertTrue(e.byCalls)
+        }
+        s.modelFor(ModelRole.Main)!!.complete("s", emptyList(), emptyList())
+    }
+
+    /**
+     * 只剩最后一次请求额度时,适配器在同一次调用里要再发一个请求(这里是不认 include 参数的 Responses 服务:400 后去掉参数重发):
+     * 不发,次数停在上限上;已经发出去的那一个照实记账。用的是真的适配器和账本。
+     */
+    @Test fun proactiveRetryInsideOneCallStopsAtTheCallLimit() = runTest {
+        val server = okhttp3.mockwebserver.MockWebServer().also { it.start() }
+        try {
+            val b = Budgets(tmp.newFolder())
+            val s = ProviderStore(
+                tmp.root, AesGcmKeyCipher { key }, usage = b.ledger, dailyUsage = b.ledger::providerTokensToday,
+                proactiveUsage = b.ledger::proactiveTokensToday, proactiveLimit = { b.proactiveLimit },
+                proactiveCalls = b.ledger::proactiveCallsToday,
+            )
+            val listed = ListedModel("r-only", endpoint = ModelEndpoint(ModelProtocol.Responses, server.url("/v1").toString()))
+            val p = s.connect("Go", ProviderConfig.Kind.OpenAiCompat, "https://go.test/v1", "k", listOf(listed))
+            s.use(ModelRole.Main, p.id, "r-only", none)
+            val cap = ProactiveBudget.callLimit(b.proactiveLimit)
+            repeat(cap.toInt() - 1) { b.ledger.record(UsageSource(p.id, "Go", "r-only", UsagePurpose.Proactive), null) }
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(400)
+                .setBody("""{"error":{"param":"include","message":"reasoning.encrypted_content unsupported"}}"""))
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"))
+            try {
+                s.proactiveModel()!!.complete("s", emptyList(), emptyList())
+                fail("只剩一次额度,重发的那个请求不该发出去")
+            } catch (e: ModelError.ProactiveBudgetExceeded) {
+                assertTrue(e.byCalls)
+            }
+            assertEquals(1, server.requestCount)
+            assertEquals(cap, b.ledger.proactiveCallsToday())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    /** 判定到八成就自己停(在 TriageRunner 里);直接的主动能力调用照样能用到整份。 */
+    @Test fun directProactiveCallsMayUseTheWholeBudgetPastTheTriageShare() = runTest {
+        val b = Budgets(tmp.newFolder())
+        val s = budgeted(b)
+        val p = connected(s)
+        s.use(ModelRole.Main, p.id, "m1", none)
+        val src = UsageSource(p.id, "P", "m1", UsagePurpose.Proactive)
+        b.ledger.record(src, Usage(ProactiveBudget.triageShare(b.proactiveLimit).toInt(), 0))
+        repeat(ProactiveBudget.triageShare(ProactiveBudget.callLimit(b.proactiveLimit)).toInt() - 1) { b.ledger.record(src, null) }
+        assertEquals(ProactiveBudget.Limit.Tokens,
+            ProactiveBudget.triageExhausted(b.ledger.proactiveTokensToday(), b.ledger.proactiveCallsToday(), b.proactiveLimit))
+        s.proactiveModel()!!.complete("s", emptyList(), emptyList())
+    }
+
+    /** 请求次数上限跟着 Token 上限走:调高 Token 上限后,不报用量的服务商不会停在 200 次。 */
+    @Test fun raisingTheTokenLimitRaisesTheDerivedCallLimit() = runTest {
+        val b = Budgets(tmp.newFolder())
+        b.proactiveLimit = 50_000
+        val s = budgeted(b)
+        val p = connected(s)
+        s.use(ModelRole.Main, p.id, "m1", none)
+        repeat(200) { b.ledger.record(UsageSource(p.id, "P", "m1", UsagePurpose.Proactive), null) }
+        try {
+            s.proactiveModel()!!.complete("s", emptyList(), emptyList())
+            fail("5 万 Token 时请求上限是下限 200 次")
+        } catch (e: ModelError.ProactiveBudgetExceeded) {
+            assertTrue(e.byCalls)
+            assertEquals(200L, e.limit)
+        }
+        b.proactiveLimit = 2_000_000
+        s.proactiveModel()!!.complete("s", emptyList(), emptyList())
+        repeat((8_000 - b.ledger.proactiveCallsToday()).toInt()) { b.ledger.record(UsageSource(p.id, "P", "m1", UsagePurpose.Proactive), null) }
+        assertEquals(8_000L, b.ledger.proactiveCallsToday())
+        try {
+            s.proactiveModel()!!.complete("s", emptyList(), emptyList())
+            fail("200 万 Token 时请求上限是 8000 次")
+        } catch (e: ModelError.ProactiveBudgetExceeded) {
+            assertEquals(8_000L, e.limit)
+        }
+    }
+
+    @Test fun proactiveModelIsNullWithoutAnyModel() {
+        assertNull(budgeted(Budgets(tmp.newFolder())).proactiveModel())
+    }
+
+    /** 主动能力的模型:回复限短;服务商写明了档位的取最低一档,没写明的照用这个用途选的档位;主动能力以外不受影响。 */
+    @Test fun proactiveModelIsBuiltWithACapAndTheLowestDeclaredEffort() {
+        val s = store()
+        val p = s.connect("P", ProviderConfig.Kind.OpenAiCompat, "https://p.test/v1", "k", listOf(
+            ListedModel("m1", reasoningEfforts = listOf("high", "low", "minimal", "weird")),
+            ListedModel("m2"),
+        ))
+        s.use(ModelRole.Main, p.id, "m1", none)
+        assertTrue(s.setReasoningEffort(ModelRole.Main, "high"))
+        s.proactiveModel()
+        assertEquals("minimal", setups.last().reasoningEffort)
+        assertEquals(ProactiveModelSetup.CAP_THINKING, setups.last().maxOutputTokens)
+        // 请求是哪一种,一路带到建模型的那份设置里:回复长的(当日归纳之类)不另设上限,档位照旧取最低的
+        for (call in listOf(ProactiveCall.Notes, ProactiveCall.Day, ProactiveCall.Span)) {
+            s.proactiveTargeted(call)
+            assertNull(call.name, setups.last().maxOutputTokens)
+            assertEquals("minimal", setups.last().reasoningEffort)
+        }
+        s.proactiveTargeted(ProactiveCall.Learn)
+        assertEquals(ProactiveModelSetup.CAP_THINKING, setups.last().maxOutputTokens)
+        s.modelFor(ModelRole.Main)
+        assertEquals("用户任务照用选的档位", "high", setups.last().reasoningEffort)
+        assertNull(setups.last().maxOutputTokens)
+        assertEquals(TriageTargetOf(p.id, "P", "m1"), s.proactiveTarget())
+
+        // 轻量模型单独选了 m2(服务商没写档位):不猜,不发档位
+        s.use(ModelRole.Light, p.id, "m2", none)
+        s.proactiveModel()
+        assertNull(setups.last().reasoningEffort)
+        assertEquals(TriageTargetOf(p.id, "P", "m2"), s.proactiveTarget())
+    }
+
+    @Test fun proactiveCapIsSmallOnlyWhenThinkingIsOff() {
+        val short = ProactiveCall.Triage
+        val listed = ReasoningOptions(listOf("none", "low", "high"), fromProvider = true)
+        assertEquals("none" to ProactiveModelSetup.CAP, ProactiveModelSetup.of(ProviderConfig.Kind.Gemini, listed, "high", short))
+        assertEquals(null to ProactiveModelSetup.CAP, ProactiveModelSetup.of(ProviderConfig.Kind.Anthropic, null, null, short))
+        assertEquals(null to ProactiveModelSetup.CAP_THINKING, ProactiveModelSetup.of(ProviderConfig.Kind.Gemini, null, null, short))
+        val guessed = ReasoningOptions(listOf("none", "low"), fromProvider = false)
+        assertEquals("手动档位不猜", "high" to ProactiveModelSetup.CAP_THINKING, ProactiveModelSetup.of(ProviderConfig.Kind.OpenAiResponses, guessed, "high", short))
+        assertNull(ProactiveModelSetup.lowestDeclared(ReasoningOptions(listOf("ultra"), fromProvider = true)))
+        assertEquals(ProactiveModelSetup.CAP, ProactiveModelSetup.of(ProviderConfig.Kind.Anthropic, null, null, ProactiveCall.Learn).second)
+    }
+
+    // 分段、当日、周、月归纳的回复有十几句、每句上百字:不另设上限(不管开没开思考、走哪种协议),和普通任务一样用适配器的默认。
+    // 短上限只给判定和归纳话题;它得放得下写满的一批判定(8 条、每条一句最长的理由)
+    @Test fun longProactiveCallsAreNotCapped() {
+        val listed = ReasoningOptions(listOf("none", "low", "high"), fromProvider = true)
+        for (call in listOf(ProactiveCall.Notes, ProactiveCall.Day, ProactiveCall.Span)) {
+            assertTrue(call.long)
+            assertEquals("none" to null, ProactiveModelSetup.of(ProviderConfig.Kind.Gemini, listed, "high", call))
+            assertEquals(null to null, ProactiveModelSetup.of(ProviderConfig.Kind.Anthropic, null, null, call))
+            assertEquals("high" to null, ProactiveModelSetup.of(ProviderConfig.Kind.Anthropic, null, "high", call))
+        }
+        assertFalse(ProactiveCall.Triage.long || ProactiveCall.Learn.long)
+        val fullBatch = com.wangzan101.mika.core.proactive.NoticeTriage.MAX_BATCH * (com.wangzan101.mika.core.proactive.NoticeTriage.REASON_MAX + 60)
+        assertTrue("写满的一批判定(按一个字一个半 token 算)也放得下", ProactiveModelSetup.CAP >= fullBatch * 3 / 2)
+    }
+
+    @Test fun proactiveTargetIsNullWithoutAnyModel() {
+        assertNull(store().proactiveTarget())
+    }
+
+    // 目标和模型是同一次读配置得来的:给出的目标就是建模型用的那条配置
+    @Test fun proactiveTargetedModelIsBuiltFromTheTargetItNames() {
+        val s = store()
+        assertNull(s.proactiveTargeted(ProactiveCall.Triage))
+        val p = s.connect("P", ProviderConfig.Kind.OpenAiCompat, "https://p.test/v1", "k", listOf(ListedModel("m1"), ListedModel("m2")))
+        s.use(ModelRole.Main, p.id, "m1", none)
+        val main = s.proactiveTargeted(ProactiveCall.Triage)!!
+        assertEquals(TriageTargetOf(p.id, "P", "m1"), main.target)
+        assertEquals(main.target.providerId to main.target.model, built.last().first.providerId to built.last().first.model)
+        s.use(ModelRole.Light, p.id, "m2", none)
+        val light = s.proactiveTargeted(ProactiveCall.Triage)!!
+        assertEquals(TriageTargetOf(p.id, "P", "m2"), light.target)
+        assertEquals("m2", built.last().first.model)
+        assertEquals(s.proactiveTarget(), light.target)
+    }
+
+    @Test fun geminiDeveloperApiKeyOnlyUsesValidGeminiProviderAndPrefersMain() {
+        val s = store()
+        assertNull(s.geminiDeveloperApiKey())
+
+        val openAi = s.connect(
+            "OpenAI", ProviderConfig.Kind.OpenAiCompat, "https://api.openai.com/v1",
+            "sk-openai-key", listOf(ListedModel("gpt-5")),
+        )
+        val anthropic = s.connect(
+            "Anthropic", ProviderConfig.Kind.Anthropic, "https://api.anthropic.com",
+            "sk-ant-key", listOf(ListedModel("claude-sonnet-4-5")),
+        )
+        assertTrue(s.use(ModelRole.Main, openAi.id, "gpt-5", none))
+        assertNull(s.geminiDeveloperApiKey())
+
+        s.connect(
+            "Gemini Invalid", ProviderConfig.Kind.Gemini, "https://generativelanguage.googleapis.com",
+            "bad\nkey", listOf(ListedModel("gemini-2.5-flash")),
+        )
+        s.connect(
+            "Gemini Whitespace", ProviderConfig.Kind.Gemini, "https://generativelanguage.googleapis.com",
+            "AIza bad key", listOf(ListedModel("gemini-2.5-flash")),
+        )
+        s.connect(
+            "Gemini Blank", ProviderConfig.Kind.Gemini, "https://generativelanguage.googleapis.com",
+            "   ", listOf(ListedModel("gemini-2.5-flash")),
+        )
+        assertNull(s.geminiDeveloperApiKey())
+
+        val gemFirst = s.connect(
+            "Gemini First", ProviderConfig.Kind.Gemini, "https://generativelanguage.googleapis.com",
+            "  AIza-first  ", listOf(ListedModel("gemini-2.5-flash")),
+        )
+        val gemMain = s.connect(
+            "Gemini Main", ProviderConfig.Kind.Gemini, "https://generativelanguage.googleapis.com",
+            "AIza-main", listOf(ListedModel("gemini-2.5-pro")),
+        )
+        assertEquals("AIza-first", s.geminiDeveloperApiKey())
+
+        assertTrue(s.use(ModelRole.Main, gemMain.id, "gemini-2.5-pro", none))
+        assertEquals("AIza-main", s.geminiDeveloperApiKey())
+
+        assertTrue(s.use(ModelRole.Main, anthropic.id, "claude-sonnet-4-5", none))
+        assertEquals("AIza-first", s.geminiDeveloperApiKey())
+
+        s.removeProvider(gemFirst.id)
+        s.removeProvider(gemMain.id)
+        assertNull(s.geminiDeveloperApiKey())
+    }
+
+    @Test fun googleGroundingAvailabilityFollowsMainModelProviderKind() {
+        val s = store()
+        assertEquals(GroundingStatus(available = false, providerName = null), s.groundingStatus())
+        assertNull(s.googleGroundingSearch())
+
+        val gemini = s.connect(
+            "Gemini", ProviderConfig.Kind.Gemini, "https://generativelanguage.googleapis.com",
+            "gem-key", listOf(ListedModel("gemini-2.5-flash")),
+        )
+        assertTrue(s.use(ModelRole.Main, gemini.id, "gemini-2.5-flash", none))
+        assertEquals(GroundingStatus(available = true, providerName = "Gemini"), s.groundingStatus())
+        assertTrue(s.googleGroundingSearch() is GoogleGroundingSearch)
+
+        val gemNoKey = s.connect(
+            "Gemini Empty", ProviderConfig.Kind.Gemini, "https://generativelanguage.googleapis.com",
+            "", listOf(ListedModel("gemini-2.5-flash")),
+        )
+        assertTrue(s.use(ModelRole.Main, gemNoKey.id, "gemini-2.5-flash", none))
+        assertEquals(GroundingStatus(available = false, providerName = "Gemini Empty"), s.groundingStatus())
+        assertNull(s.googleGroundingSearch())
+
+        val local = s.connect(
+            "LM Studio", ProviderConfig.Kind.OpenAiCompat, "http://127.0.0.1:1234/v1",
+            "local-key", listOf(ListedModel("qwen-local")),
+        )
+        assertTrue(s.use(ModelRole.Main, local.id, "qwen-local", none))
+        assertEquals(GroundingStatus(available = false, providerName = "LM Studio"), s.groundingStatus())
+        assertNull(s.googleGroundingSearch())
+
+        val anthropic = s.connect(
+            "Anthropic", ProviderConfig.Kind.Anthropic, "https://api.anthropic.com",
+            "sk-ant", listOf(ListedModel("claude-sonnet-4-6")),
+        )
+        assertTrue(s.use(ModelRole.Main, anthropic.id, "claude-sonnet-4-6", none))
+        assertEquals(GroundingStatus(available = false, providerName = "Anthropic"), s.groundingStatus())
+        assertNull(s.googleGroundingSearch())
+
+        val responses = s.connect(
+            "OpenAI Responses", ProviderConfig.Kind.OpenAiResponses, "https://api.openai.com/v1",
+            "sk-oai", listOf(ListedModel("gpt-5")),
+        )
+        assertTrue(s.use(ModelRole.Main, responses.id, "gpt-5", none))
+        assertEquals(GroundingStatus(available = false, providerName = "OpenAI Responses"), s.groundingStatus())
+        assertNull(s.googleGroundingSearch())
+    }
+
+    @Test fun googleGroundingSearchExecutesGeminiRequestAndSessionHeadersAgainstMockServer() = runTest {
+        val server = MockWebServer().also { it.start() }
+        try {
+            val dir = tmp.newFolder("grounding-gem")
+            val s = ProviderStore(dir, AesGcmKeyCipher { key }, userAgent = "Mika/1.2.3")
+            val base = server.url("/").toString().trimEnd('/')
+            val p = s.connect(
+                "Gemini", ProviderConfig.Kind.Gemini, base, "gem-secret",
+                listOf(ListedModel("gemini-2.5-flash")), sessionHeader = "x-test-session",
+            )
+            assertTrue(s.use(ModelRole.Main, p.id, "gemini-2.5-flash", none))
+            server.enqueue(
+                MockResponse().setHeader("Content-Type", "application/json").setBody(
+                    """{"candidates":[{"content":{"parts":[{"text":"Sunny in Tokyo."}]},"groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://example.com/wx","title":"Tokyo Weather"}}],"groundingSupports":[{"segment":{"text":"Sunny in Tokyo."},"groundingChunkIndices":[0]}]}}]}""",
+                ),
+            )
+            val result = s.googleGroundingSearch(ModelSession.of("conv-g"))!!.search("tokyo weather", 3)
+            val success = result as WebSearchResult.Success
+            assertEquals(1, success.hits.size)
+            assertEquals("Tokyo Weather", success.hits[0].title)
+            assertEquals("https://example.com/wx", success.hits[0].url)
+
+            val req = server.takeRequest()
+            assertEquals("/v1beta/models/gemini-2.5-flash:generateContent", req.path)
+            assertEquals("gem-secret", req.getHeader("x-goog-api-key"))
+            assertEquals("Mika/1.2.3", req.getHeader("User-Agent"))
+            assertEquals(ModelSession.of("conv-g").id, req.getHeader("x-test-session"))
+            assertTrue(req.body.readUtf8().contains("googleSearch"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Suppress("TestFunctionName")
+    private fun TriageTargetOf(id: String, name: String, model: String) = com.wangzan101.mika.core.proactive.TriageTarget(id, name, model)
 
     private class FakeModel(override val capabilities: Capabilities) : ChatModel {
         override suspend fun complete(system: String, messages: List<Message>, tools: List<ToolSpec>): ModelReply =

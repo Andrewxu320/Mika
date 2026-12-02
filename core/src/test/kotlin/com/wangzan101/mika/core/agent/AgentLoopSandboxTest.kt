@@ -82,4 +82,15 @@ class AgentLoopSandboxTest {
         // 50 分钟后不再运行
         assertEquals(2, sb.runs.size)
     }
+
+    // 命令跑成功（退出码 0）只说明命令跑完了，不说明改动落定了（curl、ls 也是 0）：之后老实说没办成的 end_not_done 当场结束、原因照旧，不被反问
+    @Test fun endNotDoneAfterASuccessfulCommandEndsAtOnce() = runTest {
+        sb.next = { CommandResult(0, false, false, 10, "<html>404</html>", 0, false) }
+        val m = FakeModel(cmd("curl -s https://example.com/price"),
+            tools(call("end_not_done", buildJsonObject { put("message", "页面打不开，读不到价格") })))
+        val r = loop(m).run("看看现价")
+        assertTrue(r.toString(), r is TaskState.Failed)
+        assertTrue((r as TaskState.Failed).reason, "页面打不开，读不到价格" in r.reason)
+        assertEquals(2, m.requests.size)
+    }
 }

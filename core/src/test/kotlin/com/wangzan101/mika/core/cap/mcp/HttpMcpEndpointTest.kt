@@ -137,6 +137,22 @@ class HttpMcpEndpointTest {
         assertEquals("ok", endpoint.call("read", buildJsonObject {}).text)
     }
 
+    @Test fun serverRequestWithSameIdIsNotTakenAsReply() = runBlocking {
+        server.enqueue(init())
+        server.enqueue(MockResponse().setResponseCode(202))
+        server.enqueue(tools(2, "search"))
+        // 服务端自己的请求和我们的请求编号各自独立,可以撞上同一个 id
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n\n" +
+                "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n\n"
+        ))
+
+        val endpoint = HttpMcpEndpoint.connect("demo", server.url("/mcp").toString(), OkHttpClient(), timeoutSec = 5).getOrThrow()
+        val result = endpoint.call("search", buildJsonObject {})
+        assertFalse(result.text, result.isError)
+        assertEquals("ok", result.text)
+    }
+
     @Test fun followsToolsListPagination() = runBlocking {
         server.enqueue(init())
         server.enqueue(MockResponse().setResponseCode(202))
@@ -289,6 +305,24 @@ class HttpMcpEndpointTest {
         } finally {
             calling.cancelAndJoin()
         }
+    }
+
+    @Test(timeout = 20_000) fun slowAnswersWithinServerTimeoutOutliveClientReadTimeout() = runBlocking {
+        // 共享客户端的读超时比 server 的 timeoutSec 短;握手和工具调用在 timeoutSec 内回来就算成功
+        val http = OkHttpClient.Builder().readTimeout(1, TimeUnit.SECONDS).build()
+        server.enqueue(init())
+        server.enqueue(MockResponse().setResponseCode(202))
+        server.enqueue(tools(2, "search").setHeadersDelay(2, TimeUnit.SECONDS))
+        server.enqueue(json("""{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"found"}]}}""")
+            .setHeadersDelay(2, TimeUnit.SECONDS))
+        val connected = HttpMcpEndpoint.connect("slow", server.url("/mcp").toString(), http, timeoutSec = 5)
+        assertTrue(connected.exceptionOrNull().toString(), connected.isSuccess)
+        val endpoint = connected.getOrThrow()
+        try {
+            val result = endpoint.call("search", buildJsonObject {})
+            assertFalse(result.text, result.isError)
+            assertEquals("found", result.text)
+        } finally { endpoint.close() }
     }
 
     private fun trackingClient(onRead: () -> Unit, onClose: () -> Unit = {}): OkHttpClient =

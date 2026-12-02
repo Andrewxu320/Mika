@@ -9,10 +9,13 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
 import kotlin.coroutines.EmptyCoroutineContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -46,6 +49,20 @@ class ConversationDeleterTest {
         active.value = listOf("b")
         assertEquals(DeleteImpact(runningTask = true, schedules = 1), d.impact("b"))
         assertEquals(DeleteImpact(runningTask = false, schedules = 0), d.impact("c"))
+    }
+
+    /** 前台对话派活开的子对话删它时留着(回到列表里):影响里照实数出来,确认框才不说成「都会删掉」。 */
+    @Test fun impactCountsDeskChildrenThatAreKept() = runTest {
+        val store = store()
+        store.append("c1", Turn("订明早的票", "订好了", "succeeded"))
+        store.append("c2", Turn("查车次", "查到了", "succeeded"))
+        store.setDeskParent("c1", "a")
+        store.setDeskParent("c2", "a")
+        val d = deleter(store)
+        assertEquals(DeleteImpact(runningTask = false, schedules = 2, keptChildren = 2), d.impact("a"))
+        assertEquals(0, d.impact("b").keptChildren)
+        d.delete("a")
+        assertEquals(setOf("b", "c1", "c2"), store.list().map { it.id }.toSet())
     }
 
     /** 没有任务在跑:删它的工作区和记录,保留定时任务;别的对话不动;不去停任务。 */
@@ -105,5 +122,37 @@ class ConversationDeleterTest {
         val store = store()
         ConversationDeleter(store, active, {}, { emptyList() }, { error("no sandbox") }, io = EmptyCoroutineContext).delete("a")
         assertEquals(listOf("b"), store.list().map { it.id })
+    }
+
+    @Test fun failedHistoryDeletionLeavesTheWorkspaceForRetry() = runTest {
+        val dir = tmp.newFolder()
+        val store = ConversationStore(dir)
+        store.append("a", Turn("查天气", "晴", "succeeded"))
+        assertTrue(File(dir, "a.json.tmp").mkdir())
+
+        assertTrue(runCatching { deleter(store).delete("a") }.exceptionOrNull() is IOException)
+        assertTrue("a" in workspaces)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun deletingProjectConversationDeletesHistoryButKeepsSharedWorkspace() = runTest {
+        val store = store()
+        store.setProject("a", "proj-shared")
+        var removedImportFor: String? = null
+        ConversationDeleter(
+            store, active,
+            cancelTasks = { calls += "cancel:$it" },
+            schedulesOf = { emptyList() },
+            deleteWorkspace = { calls += "workspace:$it"; workspaces.remove(it) },
+            stopWaitMs = 5_000,
+            io = EmptyCoroutineContext,
+            onDeleted = { removedImportFor = it },
+        ).delete("a")
+
+        assertEquals(listOf("b"), store.list().map { it.id })
+        assertNull(store.projectId("a"))
+        assertTrue("项目成员删对话时不能删共享工作区", "a" in workspaces)
+        assertFalse(calls.any { it.startsWith("workspace:") })
+        assertEquals("a", removedImportFor)
     }
 }

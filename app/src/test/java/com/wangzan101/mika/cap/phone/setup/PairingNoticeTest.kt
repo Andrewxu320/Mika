@@ -3,12 +3,12 @@ package com.wangzan101.mika.cap.phone.setup
 import android.app.NotificationManager
 import org.junit.Rule
 import com.wangzan101.mika.i18n.ChineseTexts
-import com.wangzan101.mika.core.shell.BuiltinShellFailure
-import com.wangzan101.mika.core.shell.BuiltinShellStatus
-import com.wangzan101.mika.core.shell.PairingChannelHealth
-import com.wangzan101.mika.core.shell.PairingDiscovery
-import com.wangzan101.mika.core.shell.PairingScreen
-import com.wangzan101.mika.core.shell.PairingScreenReading
+import com.wangzan101.mika.core.device.shell.BuiltinShellFailure
+import com.wangzan101.mika.core.device.shell.BuiltinShellStatus
+import com.wangzan101.mika.core.device.shell.PairingChannelHealth
+import com.wangzan101.mika.core.device.shell.PairingDiscovery
+import com.wangzan101.mika.core.device.shell.PairingScreen
+import com.wangzan101.mika.core.device.shell.PairingScreenReading
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -196,6 +196,15 @@ class PairingNoticeTest {
                     ChannelSnapshot(new, NotificationManager.IMPORTANCE_HIGH, userSet = false),
                 ),
             ),
+        )
+    }
+
+    @Test
+    fun pausedFlagAndPausedStatusSuppressPairingNotices() {
+        assertNull(PairingNotice.of(BuiltinShellStatus.Paused, PairingDiscovery.Found(37001)))
+        assertEquals(
+            null to true,
+            PairingNotice.follow(BuiltinShellStatus.NotPaired, PairingDiscovery.Found(37001), repairing = false, submitted = false, paused = true),
         )
     }
 }

@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="selfcheck_title">Compatibility self-check</string>
-    <string name="selfcheck_row_sub">See what works on this phone and report it</string>
     <string name="selfcheck_intro">Takes about 1 minute. It doesn’t touch your other apps, doesn’t change settings and doesn’t use the network. Please stay on this page while it runs.</string>
     <string name="selfcheck_start">Start</string>
     <string name="selfcheck_again">Run again</string>
@@ -50,6 +49,7 @@
     <string name="selfcheck_advice_battery">Battery use is restricted, so Mika may be stopped in the background. You can lift this in Recovery &amp; repair.</string>
     <string name="selfcheck_advice_setup">The built-in helper isn’t running. Finish setup in Settings › Phone control, then run this again.</string>
     <string name="selfcheck_advice_display">Mika’s virtual display couldn’t be created. Reconnect the helper and try again; if it still fails, please report it.</string>
+    <string name="selfcheck_advice_root_helper">Mika’s helper is running as root, and Android doesn’t let root create virtual displays. In Shizuku, start it with wireless debugging instead of root; or in Mika set Shell transport to Wireless debugging.</string>
     <string name="selfcheck_advice_focus">Mika’s virtual display has no focus of its own, so your screen may briefly lose input focus while Mika works. Everything still works.</string>
     <string name="selfcheck_advice_launch">A page didn’t open on Mika’s virtual display. Please report this.</string>
     <string name="selfcheck_advice_on_main">System Settings opened on your screen instead of Mika’s virtual display. Please report this.</string>
@@ -76,4 +76,18 @@
     <string name="selfcheck_target_input">Type here</string>
     <string name="selfcheck_target_tick">Tick %1$d</string>
     <string name="selfcheck_target_row">Row %1$d</string>
+
+    <string name="selfcheck_screen_off_start">Screen-off self-check</string>
+    <string name="selfcheck_screen_off_wait">Press the power button to turn the screen off and lock the phone within 45 seconds. Come back here after the test to see the result.</string>
+    <string name="selfcheck_screen_off_interrupted">The screen turned on, the phone was unlocked, or another task started during the test.</string>
+    <string name="selfcheck_screen_off_lock">Screen off and phone locked</string>
+    <string name="selfcheck_screen_off_capture">Virtual display screenshot</string>
+    <string name="selfcheck_screen_off_no_app_window">Accessibility reported no app window on the virtual display</string>
+    <string name="selfcheck_screen_off_no_root">Accessibility found an app window but its root is not readable</string>
+    <string name="selfcheck_screen_off_no_settings_window">Accessibility reported no Settings window on the virtual display</string>
+    <string name="selfcheck_screen_off_no_elements">The Settings window has no readable elements</string>
+    <string name="selfcheck_screen_off_tree_readable">The Settings accessibility tree is readable</string>
+    <string name="selfcheck_screen_off_no_frame">No frame arrived from the virtual display</string>
+    <string name="selfcheck_screen_off_black_frame">The virtual display frame is black</string>
+    <string name="selfcheck_screen_off_frame_readable">The virtual display frame has visible content</string>
 </resources>

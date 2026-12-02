@@ -11,7 +11,7 @@ Requirements: Python 3.10+, pipx, a **Feishu enterprise custom app** with bot ca
 From a repository checkout:
 
 ```bash
-pipx install ./tools/mika-feishu
+pipx install ./companions/mika-feishu
 mika-feishu setup
 ```
 
@@ -58,16 +58,16 @@ Send a simple read-only task and verify the phone and returned result. Keep the 
 
 | Message | Behavior |
 | --- | --- |
-| Plain text | Start a task, or answer the currently open question. Never create another task while one is active. |
+| Plain text | Start a task or answer the current question shown in Feishu. An active task keeps the connector from starting another one. |
 | `/status` | Read the current progress, question or result. |
-| `/answer TEXT` | Answer a remotely answerable question. |
+| `/answer TEXT` | Answer the current question shown in Feishu. Use `/status` first if you haven't seen it. |
 | `/steer TEXT` | Add instructions to a running task if the phone advertises `task_steer`. |
 | `/cancel` | Request cancellation. The final phone status, not the acknowledgement, confirms it. |
 | `/new` | Start a fresh conversation after the current task ends. |
 | `/reset checked` | After checking the phone, clear uncertain local tracking; never cancels phone tasks. |
 | `/help` | Show commands. |
 
-Questions, pauses, phone takeovers and final results are reported automatically; ordinary progress is available through `/status`. Payment confirmations, logins, verification codes and manual takeover remain on the phone. No remote approval endpoint is provided. A completed answer is not presented as independently verified unless the phone explicitly reports `verified: true`.
+Questions, pauses, phone takeovers and final results are reported automatically. Use `/status` to see ordinary progress. When you quote a message in an answer, quote the current question. Payment confirmations, logins, verification codes and manual takeover remain on the phone. The connector reports a result as verified when the phone explicitly reports `verified: true`.
 
 Only allowed users' private text messages are accepted. Group messages, attachments, bot messages and messages over five minutes old are ignored. Saved but unprocessed messages also expire after five minutes. This first version does not support group chats, media or streaming cards.
 
@@ -77,7 +77,7 @@ Configuration defaults to `$XDG_CONFIG_HOME/mika-feishu/config.json` or `~/.conf
 
 SQLite state, grouped by app and phone address, stores the paired user, message deduplication and task/conversation association, including task text. Changing the app or phone address requires fresh pairing. Rotating only a secret/token preserves pairing. Stop `run` before rerunning `setup` or `unpair`; a process lock prevents simultaneous consumers of the same configuration.
 
-Updates to the connector do not replace configuration or require modifying/rebuilding Mika. After updating the checkout, run `pipx install --force ./tools/mika-feishu`, then `doctor` and a read-only task. Before every write, the adapter checks public API version 1 and capabilities. Additive response fields are tolerated; unknown API versions/statuses or missing capabilities stop the corresponding operation. Future incompatible API changes need an adapter update, not a silent fallback.
+Updates to the connector do not replace configuration or require modifying/rebuilding Mika. After updating the checkout, run `pipx install --force ./companions/mika-feishu`, then `doctor` and a read-only task. Before every write, the adapter checks public API version 1 and capabilities. Additive response fields are tolerated; unknown API versions/statuses or missing capabilities stop the corresponding operation. Future incompatible API changes need an adapter update, not a silent fallback.
 
 Incoming message IDs are durably deduplicated. A write whose response is lost is **not automatically repeated**; a crash during processing blocks new writes until the owner checks the phone and sends `/reset checked`. The phone API currently has no idempotency key, so the connector does not promise exactly-once execution. Unknown outcomes must be inspected. If the phone restarts and loses an old task ID, it is reported, not resubmitted. Notifications use deterministic Feishu UUIDs to reduce duplicate replies.
 

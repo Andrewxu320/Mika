@@ -20,7 +20,10 @@ import java.io.PipedOutputStream
 import kotlin.concurrent.thread
 
 class StdioMcpClientTest {
-    private class FakeProcess(private val strictIds: Boolean = false) : McpStdioProcess, Closeable {
+    private class FakeProcess(
+        private val strictIds: Boolean = false,
+        private val pingBeforeCallResult: Boolean = false,
+    ) : McpStdioProcess, Closeable {
         private val toServer = PipedOutputStream()
         private val fromClient = PipedInputStream(toServer)
         private val fromServer = PipedOutputStream()
@@ -99,6 +102,10 @@ class StdioMcpClientTest {
                             }) else put("result", result)
                         }
                         synchronized(fromServer) {
+                            // 先发一条和这次调用同 id 的服务端请求,再发真正的回复
+                            if (pingBeforeCallResult && method == "tools/call") {
+                                fromServer.write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"ping\"}\n".toByteArray())
+                            }
                             fromServer.write((response.toString() + "\n").toByteArray())
                             fromServer.flush()
                         }
@@ -121,7 +128,7 @@ class StdioMcpClientTest {
         val endpoint = StdioMcpEndpoint.connect(
             serverId = "local",
             command = listOf("fake-server"),
-            launcher = McpStdioLauncher { _, _ -> process },
+            launcher = McpStdioLauncher { _, _, _ -> process },
             workspace = "test",
             timeoutSec = 5,
         ).getOrThrow()
@@ -145,7 +152,7 @@ class StdioMcpClientTest {
     @Test(timeout = 20_000) fun requestIdsRemainUniqueAfterHandshake() = runBlocking {
         val process = FakeProcess(strictIds = true)
         val endpoint = StdioMcpEndpoint.connect("strict", listOf("fake-server"),
-            McpStdioLauncher { _, _ -> process }, "test", timeoutSec = 5).getOrThrow()
+            McpStdioLauncher { _, _, _ -> process }, "test", timeoutSec = 5).getOrThrow()
         try {
             assertEquals("resource body", endpoint.readResource("file://a").text)
             assertEquals("user: do it", endpoint.getPrompt("summarize", buildJsonObject {}).text)
@@ -157,11 +164,63 @@ class StdioMcpClientTest {
         } finally { endpoint.close() }
     }
 
+    @Test(timeout = 20_000) fun serverRequestWithSameIdIsNotTakenAsReply() = runBlocking {
+        val process = FakeProcess(pingBeforeCallResult = true)
+        val endpoint = StdioMcpEndpoint.connect("local", listOf("fake-server"),
+            McpStdioLauncher { _, _, _ -> process }, "test", timeoutSec = 5).getOrThrow()
+        try {
+            val result = endpoint.call("search", buildJsonObject {})
+            assertFalse(result.text, result.isError)
+            assertEquals("found", result.text)
+        } finally { endpoint.close() }
+    }
+
     @Test fun parsesCommandLineWithoutShell() {
         assertEquals(listOf("python3", "/root/server.py", "--flag", "a b"),
             parseStdioCommand("python3 /root/server.py --flag \"a b\""))
         assertEquals(listOf("a b", "c"), parseStdioCommand("a\\ b c"))
         assertEquals(listOf(""), parseStdioCommand("\"\""))
         assertThrows(McpClientException::class.java) { parseStdioCommand("\"unclosed") }
+    }
+
+    @Test(timeout = 20_000) fun stdioPassesOnlyResolvedEnvironment() = runBlocking {
+        val process = FakeProcess()
+        var receivedEnv: Map<String, String> = emptyMap()
+        var receivedArgv: List<String> = emptyList()
+        val endpoint = StdioMcpEndpoint.connect(
+            serverId = "local",
+            command = listOf("fake-server", "--region", "us"),
+            launcher = McpStdioLauncher { _, argv, environment ->
+                receivedArgv = argv
+                receivedEnv = environment
+                process
+            },
+            workspace = "test",
+            environment = mapOf("SECRET_TOKEN" to "s3cret", "REGION" to "us"),
+            timeoutSec = 5,
+        ).getOrThrow()
+        try {
+            assertEquals(mapOf("SECRET_TOKEN" to "s3cret", "REGION" to "us"), receivedEnv)
+            assertEquals(listOf("fake-server", "--region", "us"), receivedArgv)
+            assertFalse("argv must never carry secrets", receivedArgv.contains("s3cret"))
+        } finally {
+            endpoint.close()
+        }
+    }
+
+    @Test(timeout = 20_000) fun legacyStdioConfigStillLaunchesWithNoExtraEnvironment() = runBlocking {
+        var receivedEnv: Map<String, String>? = null
+        val endpoint = StdioMcpEndpoint.connect(
+            serverId = "legacy",
+            command = listOf("fake-server"),
+            launcher = McpStdioLauncher { _, _, environment -> receivedEnv = environment; FakeProcess() },
+            workspace = "test",
+            timeoutSec = 5,
+        ).getOrThrow()
+        try {
+            assertEquals(emptyMap<String, String>(), receivedEnv)
+        } finally {
+            endpoint.close()
+        }
     }
 }

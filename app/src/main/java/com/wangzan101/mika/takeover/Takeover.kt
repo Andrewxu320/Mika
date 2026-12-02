@@ -1,6 +1,7 @@
 package com.wangzan101.mika.takeover
 
 import com.wangzan101.mika.core.agent.TaskState
+import com.wangzan101.mika.core.safety.gate.TargetAppRestoreFailed
 import com.wangzan101.mika.core.tool.HandBack
 import com.wangzan101.mika.core.tool.HandBackOutcome
 import kotlinx.coroutines.CoroutineScope
@@ -25,10 +26,14 @@ interface TakeoverPort {
     suspend fun displayOf(taskId: Int): Int
     suspend fun moveToMain(taskId: Int): Boolean
     suspend fun moveBack(taskId: Int): Boolean
+    /** 挪回目标 App。旧任务已消失时按同一份 App 恢复,恢复不了抛 [TargetAppRestoreFailed]。 */
+    suspend fun restoreTarget(): Boolean
     /** 开或关该 App 的声音。 */
     fun setSound(packageName: String, on: Boolean)
     /** 用户明确恢复声音;实现要连同本次任务的自动静音规则一起更新。 */
     fun unmute(packageName: String) = setSound(packageName, true)
+    /** 用户明确再静上;实现不走自动静音的判定(显式意图优先),并连同本次任务的自动静音规则一起更新。 */
+    fun muteAgain(packageName: String) = setSound(packageName, false)
     /** 开始数用户在主屏上对该包的操作;App 交到用户手上时调用。 */
     fun watchInput(packageName: String)
     /** 此刻数到的操作和所在页面;没在数时为 null。 */
@@ -218,6 +223,18 @@ class Takeover(
         return true
     }
 
+    /** 浮层把声音再静回去;条件与路由同 [unmute]。 */
+    @Synchronized
+    fun muteBack(): Boolean {
+        if (_stage.value != Stage.HandedOver || handedWeb) return false
+        val packageName = handedPackage ?: return false
+        port.muteAgain(packageName)
+        return true
+    }
+
+    /** 交到用户手上(不是网页)的那个包;其余状态为 null。浮层的声音开关据此取键。 */
+    val handedOverPackage: String? get() = handedPackage.takeIf { _stage.value == Stage.HandedOver && !handedWeb }
+
     /** 「跳过」:不处理,告诉 Agent 没有发生交回;App 若在主屏先挪回,挪不回就保持原状。 */
     suspend fun skip(key: Int? = null): Boolean = giveBack(HandBack(HandBackOutcome.skipped), key)
 
@@ -265,7 +282,7 @@ class Takeover(
             // 交回(完成或我自己做完了)都算用户在这个网站上登录过;跳过则不算
             val done = result.outcome == HandBackOutcome.complete
             val activity = port.returnWeb(loggedIn = done)
-            if (done) result = result.copy(durationMs = now() - handedAt, inputCount = activity?.inputCount, stoppedAt = activity?.stoppedAt)
+            if (done) result = result.copy(durationMs = now() - handedAt, inputCount = activity?.inputCount, stoppedAt = activity?.stoppedAt, url = activity?.url)
             handedWeb = false
         } else if (from == Stage.HandedOver) {
             // 停在哪一页要在挪回之前看:挪回后它就不在主屏了
@@ -273,13 +290,19 @@ class Takeover(
                 val activity = port.handoverActivity()
                 result = result.copy(durationMs = now() - handedAt, inputCount = activity?.inputCount, stoppedAt = activity?.stoppedAt)
             }
-            // 交出去的任务可能已经办完自己关掉了(不在了就不用挪);launch_app 的任务若还在主屏也一并挪回
+            // 交出去的其他页面可能办完就关掉了;launch_app 的目标即使换了任务编号也要恢复
             val target = port.targetTask()
-            for (id in listOf(handed, target).filter { it >= 0 }.distinct()) {
-                if (port.displayOf(id) == MAIN_DISPLAY && !port.moveBack(id)) {
+            if (handed >= 0 && handed != target && port.displayOf(handed) == MAIN_DISPLAY && !port.moveBack(handed)) {
+                _problem.value = Problem.MoveBackFailed
+                return false
+            }
+            try {
+                if (target >= 0 && !port.restoreTarget()) {
                     _problem.value = Problem.MoveBackFailed
                     return false
                 }
+            } catch (e: TargetAppRestoreFailed) {
+                result = result.copy(appReturnFailure = e.message)
             }
             port.stopWatching()
             setOfNotNull(handedPackage, port.targetPackage()).forEach { port.setSound(it, false) }

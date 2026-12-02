@@ -1,5 +1,6 @@
 package com.wangzan101.mika.cap.phone.display
 
+import com.wangzan101.mika.cap.phone.shell.AudioMuteLedger
 import android.hardware.display.DisplayManager
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
@@ -22,7 +23,7 @@ import com.wangzan101.mika.task.AudioMute
 import com.wangzan101.mika.task.MarkerStore
 import com.wangzan101.mika.task.PrefsMarker
 import com.wangzan101.mika.task.ShellAudio
-import com.wangzan101.mika.core.uistate.ActionResult
+import com.wangzan101.mika.core.screen.uistate.ActionResult
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -318,7 +319,7 @@ class AgentDisplayTest {
         val before = shell.getAudioMode(SETTINGS)
         assertNotNull(before)
         assertTrue(shell.setAudioMuted(SETTINGS, true))
-        assertEquals("ignore", shell.getAudioMode(SETTINGS))
+        assertEquals(AudioMuteLedger.MUTED_MODE, shell.getAudioMode(SETTINGS))
         assertTrue(shell.setAudioMuted(SETTINGS, false))
         assertEquals(normalizedAudioMode(before), normalizedAudioMode(shell.getAudioMode(SETTINGS)))
     }
@@ -343,7 +344,7 @@ class AgentDisplayTest {
                 val muter = AppMuter(audio, enabled = { true }, mutable = { true }, onMainScreen = { _, _ -> false }, failed = {})
                 muter.beforeOpen(SETTINGS, null)
                 muter.opened(SETTINGS, null)
-                assertEquals("target was not muted", "ignore", shell.getAudioMode(SETTINGS))
+                assertEquals("target was not muted", AudioMuteLedger.MUTED_MODE, shell.getAudioMode(SETTINGS))
                 assertEquals("unrelated package changed while target was muted", otherBefore, shell.getAudioMode(other))
                 assertTrue(audio.restoreAll())
                 assertEquals("target was not restored", normalizedAudioMode(targetBefore), normalizedAudioMode(shell.getAudioMode(SETTINGS)))
@@ -371,7 +372,7 @@ class AgentDisplayTest {
         assertNotNull(before)
         try {
             muter.opened(SETTINGS, null)
-            assertEquals("ignore", shell.getAudioMode(SETTINGS))
+            assertEquals(AudioMuteLedger.MUTED_MODE, shell.getAudioMode(SETTINGS))
             assertTrue(muter.unmute(SETTINGS, null))
             assertEquals(normalizedAudioMode(before), normalizedAudioMode(shell.getAudioMode(SETTINGS)))
             muter.opened(SETTINGS, null)

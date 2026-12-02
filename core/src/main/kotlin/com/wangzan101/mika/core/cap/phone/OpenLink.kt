@@ -1,6 +1,6 @@
 package com.wangzan101.mika.core.cap.phone
 
-import com.wangzan101.mika.core.gate.IrreversibleDetector
+import com.wangzan101.mika.core.safety.gate.IrreversibleDetector
 import com.wangzan101.mika.core.prompt.Feedback
 import com.wangzan101.mika.core.prompt.Prompts
 import com.wangzan101.mika.core.tool.Args
@@ -16,8 +16,8 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.wangzan101.mika.core.tool.LinkPolicy
-import com.wangzan101.mika.core.uistate.action
-import com.wangzan101.mika.core.uistate.session
+import com.wangzan101.mika.core.screen.uistate.action
+import com.wangzan101.mika.core.screen.uistate.session
 
 /**
  * 打开链接或设置页;只在提速开关 deepLinks 打开时提供。不可逆判定里它只是打开页面;
@@ -45,7 +45,7 @@ internal object OpenLink : PhoneTool {
         val action = a.str("action")?.trim()
         val pkg = a.str("package")?.trim()
         LinkPolicy.check(action, uri, pkg)?.let { return fail("invalid_link", it) }
-        if (action == null && (uri to pkg) !in ctx.allowedLinks) {
+        if (action == null && !ctx.linkListed(uri, pkg)) {
             return fail("invalid_link", Feedback["link_not_listed"])
         }
         // 换了页面,之前被拒的付款申报就不是这次的了

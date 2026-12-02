@@ -25,9 +25,13 @@
     <string name="memory_use_sub">Desativado, o Mika não lê nem salva memória</string>
     <string name="memory_auto">Lembrar o que eu disser</string>
     <string name="memory_auto_sub">Organizado a partir das suas próprias palavras após cada tarefa</string>
+    <string name="memory_infer">Deixar o Mika guardar as próprias conclusões</string>
+    <string name="memory_infer_sub">Quando você pedir para lembrar, também guarda as próprias conclusões, marcadas como não suas</string>
     <string name="memory_learn">Aprender com tarefas anteriores (habilidades e notas de apps)</string>
     <string name="memory_learn_sub">O que o Mika aprende só é usado depois que você aceitar</string>
-    <string name="memory_clear_sub">Excluir toda a memória e as habilidades aprendidas</string>
+    <string name="memory_tasks">Lembrar tarefas anteriores</string>
+    <string name="memory_tasks_sub">Guarda um pequeno resumo de cada tarefa concluída para relembrar da próxima vez</string>
+    <string name="memory_tasks_title">Tarefas anteriores</string>
     <string name="edit_it">Editar</string>
     <string name="unpin">Desafixar</string>
     <string name="pin">Fixar</string>
@@ -56,6 +60,7 @@
     <string name="date_pattern_md">d MMM</string>
     <string name="memory_said_via">Você disse em %1$s por %2$s: “%3$s”</string>
     <string name="memory_said">Você disse em %1$s: “%2$s”</string>
+    <string name="memory_inferred">Conclusão do Mika em %1$s, a seu pedido: “%2$s”</string>
     <string name="verify_returned">Devolvida pela verificação</string>
     <string name="skills_drafts">Rascunhos de novas habilidades — testados depois que você aceitar</string>
     <string name="skills_accept_try">Aceitar e testar</string>
@@ -80,12 +85,14 @@
     <string name="skills_changed_lines">Linhas alteradas:</string>
     <string name="skills_get">Obter habilidades</string>
     <string name="skills_share">Compartilhar habilidade</string>
+    <string name="skills_edit_full">Editar texto completo</string>
     <string name="skills_import">Importar uma habilidade</string>
-    <string name="skills_import_sub">Cole uma habilidade que alguém compartilhou com você</string>
     <string name="skills_import_hint">Ela vai primeiro para “Para revisar” e só é usada depois que você ler e aceitar.</string>
     <string name="skills_import_confirm">Importar</string>
     <string name="skill_imported">Importada. Revise em “Para revisar”.</string>
     <string name="skills_imported">Importada</string>
     <string name="skill_builtin_name">Já existe uma habilidade integrada com esse nome. Mude o nome e tente de novo.</string>
     <string name="skill_draft_pending">Já há um rascunho com esse nome esperando revisão. Resolva esse primeiro.</string>
+    <string name="market_title">Mercado de habilidades</string>
+    <string name="market_source">Fonte das habilidades</string>
 </resources>

@@ -23,6 +23,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import com.wangzan101.mika.mcp.ui.ComputerAccessPage
+import com.wangzan101.mika.mcp.ui.ComputerAccessUi
 
 @RunWith(AndroidJUnit4::class)
 class ComputerAccessScreenTest {
@@ -36,13 +38,14 @@ class ComputerAccessScreenTest {
     private val state = mutableStateOf(example)
     private val networkChanges = mutableListOf<Boolean>()
     private val usbChanges = mutableListOf<Boolean>()
+    private val portChanges = mutableListOf<Int>()
     private val copied = mutableListOf<String>()
 
     private fun page(initial: ComputerAccessUi = example) {
         state.value = initial
         compose.setContent {
             MikaTheme {
-                ComputerAccessPage(state.value, {}, usbChanges::add, networkChanges::add, copied::add, {},
+                ComputerAccessPage(state.value, {}, usbChanges::add, networkChanges::add, portChanges::add, copied::add, {},
                     deviceSettings = { Text("Device settings slot") }, relayGuide = { mcp -> Text(if (mcp) "Remote MCP guide" else "Remote CLI guide") })
             }
         }

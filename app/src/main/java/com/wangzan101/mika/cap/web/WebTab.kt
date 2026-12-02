@@ -33,7 +33,7 @@ import androidx.webkit.WebViewFeature
 import com.wangzan101.mika.core.cap.web.DialogReply
 import com.wangzan101.mika.core.cap.web.ExternalLink
 import com.wangzan101.mika.core.cap.web.PageDialogs
-import com.wangzan101.mika.core.uistate.PageDialog
+import com.wangzan101.mika.core.screen.uistate.PageDialog
 import com.wangzan101.mika.core.cap.web.WebUrlPolicy
 import com.wangzan101.mika.cap.web.cdp.WebDevtools
 import kotlinx.coroutines.CompletableDeferred
@@ -81,8 +81,10 @@ class WebTab(
         fun onFileChooser(tab: WebTab, callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean = false
         /** 用户自己看的标签要摄像头、麦克风等:由界面问用户,[request] 由界面同意或拒绝。返回 true 表示接下。 */
         fun onPermissionRequest(tab: WebTab, request: PermissionRequest): Boolean = false
+        fun onPermissionRequestCanceled(tab: WebTab, request: PermissionRequest) {}
         /** 用户自己看的标签要定位:由界面问用户,[callback] 由界面回话。返回 true 表示接下。 */
         fun onGeolocationRequest(tab: WebTab, origin: String?, callback: GeolocationPermissions.Callback): Boolean = false
+        fun onGeolocationPermissionsHidePrompt(tab: WebTab) {}
         /** 网页要全屏播放视频:由界面把 [view] 盖到整屏上,并把回调留着,退出时交给调用方。返回 true 表示接下。 */
         fun onFullscreen(tab: WebTab, view: View, callback: WebChromeClient.CustomViewCallback): Boolean = false
         /** 网页要退出全屏。 */
@@ -330,9 +332,17 @@ class WebTab(
                 request.deny()
             }
 
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                listener?.onPermissionRequestCanceled(this@WebTab, request)
+            }
+
             override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
                 if (callback != null && listener?.onGeolocationRequest(this@WebTab, origin, callback) == true) return
                 callback?.invoke(origin, false, false)
+            }
+
+            override fun onGeolocationPermissionsHidePrompt() {
+                listener?.onGeolocationPermissionsHidePrompt(this@WebTab)
             }
 
             // 文件选择框:agent 先用 web_upload 事先放好的工作区文件(取走即清);用户自己看的标签交界面弹系统选择器
@@ -434,7 +444,9 @@ class WebTab(
         val done = CompletableDeferred<Boolean>()
         pending = done
         loading = true
-        view.loadUrl(url)
+        // Mika 去打开一个网址,要的是这一刻的页面:主文档像浏览器「刷新」一样先问服务器(没改过回 304,照用缓存),
+        // 不把没写明有效期的旧副本直接当新的;页面里的图片、脚本照常走缓存
+        view.loadUrl(url, REVALIDATE)
         val ok = withTimeoutOrNull(timeoutMs) { done.await() }
         lastLoadFinished = ok != null
         if (ok == null) {
@@ -460,6 +472,7 @@ class WebTab(
     companion object {
         private const val TAG = "MikaWebTab"
         private const val PROFILE = "mika"
+        private val REVALIDATE = mapOf("Cache-Control" to "max-age=0")
 
         /**
          * 网页登录数据所在的 Cookie 库:支持多配置时是 mika 配置的,否则是默认的。主线程调用。

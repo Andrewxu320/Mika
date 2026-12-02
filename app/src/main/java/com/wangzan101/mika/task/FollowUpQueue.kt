@@ -1,5 +1,10 @@
 package com.wangzan101.mika.task
 
+import com.wangzan101.mika.core.run.Attendance
+import com.wangzan101.mika.core.run.ChannelPeer
+import com.wangzan101.mika.core.run.RunOrigin
+import com.wangzan101.mika.core.run.RunProvenance
+import com.wangzan101.mika.core.workspace.AtomicFiles
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,7 +19,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
-import java.io.FileOutputStream
 
 /** 排队项的来历:用户明确选了「排队」,或引导没赶上当前任务收尾、只能排到下一件。 */
 enum class QueuedSource { Explicit, Fallback }
@@ -30,6 +34,10 @@ data class QueuedFollowUp(
     val createdAt: Long = 0L,
     val source: QueuedSource = QueuedSource.Explicit,
     val claimed: Boolean = false,
+    /** 排队不能改变任务身份；恢复后仍按原渠道执行、回复并应用对应的解锁策略。 */
+    val provenance: RunProvenance = RunProvenance(),
+    val channelPeer: ChannelPeer? = null,
+    val channelMessageId: String? = null,
 )
 
 /** 排队项的落盘方式,测试里换成内存实现。 */
@@ -66,14 +74,14 @@ class FileFollowUpQueueStore(private val file: File) : FollowUpQueueStore {
                     createdAt = o["createdAt"]?.jsonPrimitive?.longOrNull ?: 0L,
                     source = QueuedSource.entries.firstOrNull { it.name == o["source"]?.jsonPrimitive?.contentOrNull }
                         ?: QueuedSource.Explicit,
+                    provenance = provenance(o),
+                    channelPeer = channelPeer(o),
+                    channelMessageId = o["channelMessageId"]?.jsonPrimitive?.contentOrNull,
                 )
             }.distinctBy { it.id }
         }.getOrElse {
             // 坏文件留着,别让下一次写入把它盖掉;同一毫秒重复时加个序号
-            var backup = File(file.parentFile, file.name + ".corrupt-" + System.currentTimeMillis())
-            var n = 1
-            while (backup.exists()) backup = File(file.parentFile, file.name + ".corrupt-" + System.currentTimeMillis() + "-" + n++)
-            runCatching { file.renameTo(backup) }
+            runCatching { AtomicFiles.quarantine(file, AtomicFiles.Quarantine.RenameCorrupt) }
             emptyList()
         }
     }
@@ -87,14 +95,43 @@ class FileFollowUpQueueStore(private val file: File) : FollowUpQueueStore {
                 put("text", q.text)
                 put("createdAt", q.createdAt)
                 put("source", q.source.name)
+                put("provenance", buildJsonObject {
+                    put("origin", q.provenance.origin.name)
+                    put("attendance", q.provenance.attendance.name)
+                })
+                q.channelPeer?.let { peer -> put("channelPeer", buildJsonObject {
+                    put("channelId", peer.channelId)
+                    put("peerId", peer.peerId)
+                    put("threadId", peer.threadId)
+                }) }
+                put("channelMessageId", q.channelMessageId)
             }
         }).toString()
-        val temp = File(file.parentFile, file.name + ".tmp")
-        FileOutputStream(temp).use { out -> out.write(json.toByteArray(Charsets.UTF_8)); out.fd.sync() }
-        if (!temp.renameTo(file)) {
-            temp.delete()
+        if (!AtomicFiles.write(file, json, durable = true, move = AtomicFiles.Move.Rename)) {
+            AtomicFiles.tempFor(file).delete()
             error("follow-up queue rename failed")
         }
+    }
+
+    private fun provenance(o: JsonObject): RunProvenance {
+        val value = o["provenance"] as? JsonObject ?: return RunProvenance()
+        return RunProvenance(
+            origin = RunOrigin.entries.firstOrNull { it.name == value["origin"]?.jsonPrimitive?.contentOrNull }
+                ?: RunOrigin.Ui,
+            attendance = Attendance.entries.firstOrNull { it.name == value["attendance"]?.jsonPrimitive?.contentOrNull }
+                ?: Attendance.Present,
+        )
+    }
+
+    private fun channelPeer(o: JsonObject): ChannelPeer? {
+        val peer = o["channelPeer"] as? JsonObject ?: return null
+        return runCatching {
+            ChannelPeer(
+                peer.getValue("channelId").jsonPrimitive.content,
+                peer.getValue("peerId").jsonPrimitive.content,
+                peer.getValue("threadId").jsonPrimitive.content,
+            )
+        }.getOrNull()
     }
 }
 
@@ -153,6 +190,14 @@ class FollowUpQueue(private val store: FollowUpQueueStore = MemoryFollowUpQueueS
         val current = _changes.value
         if (current.none { it.id == id }) return false
         return publish(current.filterNot { it.id == id })
+    }
+
+    /** 用户暂停了 Mika:整个队列清空并落盘,恢复后不会自己跑起来。返回拿掉的项。 */
+    @Synchronized
+    fun clear(): List<QueuedFollowUp> {
+        val current = _changes.value
+        if (current.isEmpty() || !publish(emptyList())) return emptyList()
+        return current
     }
 
     @Synchronized

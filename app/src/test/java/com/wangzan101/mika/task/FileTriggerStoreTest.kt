@@ -2,16 +2,92 @@ package com.wangzan101.mika.task
 
 import com.wangzan101.mika.core.trigger.ConditionNotify
 import com.wangzan101.mika.core.trigger.TriggerDefinition
+import com.wangzan101.mika.core.trigger.TriggerSource
 import com.wangzan101.mika.core.trigger.TriggerWindowState
 import com.wangzan101.mika.core.trigger.TriggerSnapshot
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FileTriggerStoreTest {
+    @Test fun failedSidecarWriteKeepsPreviousScheduleInMemoryAndOnDisk() {
+        assertInterruptedEditKeepsPreviousSchedule("triggers.json.conditions.tmp")
+    }
+
+    @Test fun failedPrimaryWriteKeepsPreviousScheduleInMemoryAndOnDisk() {
+        assertInterruptedEditKeepsPreviousSchedule("triggers.json.tmp")
+    }
+
+    private fun assertInterruptedEditKeepsPreviousSchedule(blockedWrite: String) {
+        val dir = Files.createTempDirectory("trigger-interrupted-edit").toFile()
+        val file = File(dir, "triggers.json")
+        val original = TriggerDefinition("multi", "thread", "remind", 1_000,
+            calendarTime = "08:00", calendarZone = "UTC", calendarTimes = listOf("08:00", "12:30"))
+        val edited = original.copy(nextAtMs = 2_000, calendarTimes = listOf("08:00", "20:00"))
+        val store = FileTriggerStore(file)
+        store.upsert(original)
+        val blocker = File(dir, blockedWrite)
+        assertTrue(blocker.mkdir())
+
+        assertThrows(IOException::class.java) { store.edit(edited) }
+        assertEquals(original, FileTriggerStore(file).get(original.id))
+        assertEquals(original, store.get(original.id))
+
+        assertTrue(blocker.delete())
+        assertTrue(store.edit(edited))
+        assertEquals(edited, FileTriggerStore(file).get(original.id))
+    }
+
+    @Test fun changingOnlyAnAdditionalClockCommitsWithIdenticalPrimaryContents() {
+        val file = Files.createTempDirectory("trigger-times").resolve("triggers.json").toFile()
+        val store = FileTriggerStore(file)
+        val original = TriggerDefinition("multi", "thread", "remind", 1_000,
+            calendarTime = "08:00", calendarZone = "UTC", calendarTimes = listOf("08:00", "12:30"))
+        store.upsert(original)
+        val primary = file.readText()
+        val edited = original.copy(calendarTimes = listOf("08:00", "20:00"))
+
+        assertTrue(store.edit(edited))
+        assertEquals(primary, file.readText())
+        assertEquals(edited, FileTriggerStore(file).get(original.id))
+    }
+
+    @Test fun multipleClocksSurviveClaimsAndReopenWithoutChangingLegacySchema() {
+        val file = Files.createTempDirectory("trigger-times").resolve("triggers.json").toFile()
+        val now = java.time.Instant.parse("2026-11-10T00:00:00Z").toEpochMilli()
+        val store = FileTriggerStore(file)
+        store.upsert(TriggerDefinition("multi", "thread", "remind", now,
+            reminderText = "break", calendarTime = "08:00", calendarZone = "Asia/Shanghai",
+            calendarTimes = listOf("08:00", "12:30", "20:00")))
+        store.claimDue(now)
+        val restored = FileTriggerStore(file)
+        assertEquals(listOf("08:00", "12:30", "20:00"), restored.get("multi")!!.calendarClocks())
+        assertEquals(java.time.Instant.parse("2026-11-10T04:30:00Z").toEpochMilli(), restored.get("multi")!!.nextAtMs)
+        assertEquals(1, restored.windows().size)
+        assertEquals(false, file.readText().contains("calendarTimes"))
+        assertEquals("08:00", Json.decodeFromString<TriggerSnapshot>(file.readText()).triggers.single().calendarTime)
+    }
+
+    @Test fun invalidOrStaleClockExtensionFallsBackToTheLegacyClock() {
+        val file = Files.createTempDirectory("trigger-times").resolve("triggers.json").toFile()
+        FileTriggerStore(file).upsert(TriggerDefinition("multi", "thread", "check", 1000,
+            calendarTime = "08:00", calendarZone = "UTC", calendarTimes = listOf("08:00", "20:00")))
+        val sidecar = File(file.parentFile, file.name + ".conditions")
+        sidecar.writeText("""{"states":{"multi":{"calendarTimes":["08:00","20:00"]}}}""")
+        assertEquals(listOf("08:00", "20:00"), FileTriggerStore(file).get("multi")!!.calendarClocks())
+        sidecar.writeText("""{"states":{"multi":{"calendarTimes":["08:00","bad"]}}}""")
+        assertEquals(listOf("08:00"), FileTriggerStore(file).get("multi")!!.calendarClocks())
+        assertEquals(emptyList<File>(), file.corruptCopies())
+        sidecar.writeText("""{"states":{"multi":{"calendarTimes":["09:00","20:00"]}}}""")
+        assertEquals(listOf("08:00"), FileTriggerStore(file).get("multi")!!.calendarClocks())
+    }
+
     @Test fun claimAndLedgerSurviveStoreReopen() {
         val file = Files.createTempDirectory("trigger-test").resolve("triggers.json").toFile()
         val first = FileTriggerStore(file)
@@ -49,6 +125,30 @@ class FileTriggerStoreTest {
         assertEquals(10L, restored.lastFiredAtMs)
     }
 
+    // 来源属于扩展状态:存进 sidecar,不写进主文件,旧版严格解码仍能读整份计划。
+    @Test fun preauthorizedCallNumberSurvivesReopenWithoutEnteringTheMainFile() {
+        val file = Files.createTempDirectory("trigger-preauth").resolve("triggers.json").toFile()
+        FileTriggerStore(file).upsert(TriggerDefinition("call", "thread", "打电话", 1_000, preauthorizedCallNumber = "+12025550123"))
+
+        assertEquals("+12025550123", FileTriggerStore(file).get("call")!!.preauthorizedCallNumber)
+        assertEquals(false, file.readText().contains("preauthorized"))
+        Json.decodeFromString<TriggerSnapshot>(file.readText())
+    }
+
+    @Test fun sourceSurvivesStoreReopenWithoutEnteringTheMainFile() {
+        val file = Files.createTempDirectory("trigger-source").resolve("triggers.json").toFile()
+        val store = FileTriggerStore(file)
+        store.upsert(TriggerDefinition("ext", "thread", "检查", 1_000, source = TriggerSource.External))
+        store.upsert(TriggerDefinition("mine", "thread", "提醒", 2_000, reminderText = "喝水", source = TriggerSource.User))
+
+        val restored = FileTriggerStore(file)
+        assertEquals(TriggerSource.External, restored.get("ext")!!.source)
+        assertEquals(TriggerSource.User, restored.get("mine")!!.source)
+
+        assertEquals(false, file.readText().contains("source"))
+        Json.decodeFromString<TriggerSnapshot>(file.readText())
+    }
+
     // 升级前存下的计划文件没有新字段:照常读,按默认值算
     @Test fun planFileFromBeforeConditionStateStillLoads() {
         val file = Files.createTempDirectory("trigger-test").resolve("triggers.json").toFile()
@@ -57,7 +157,7 @@ class FileTriggerStoreTest {
         assertEquals(true, restored.lastConditionMet)
         assertEquals(ConditionNotify.BecomesMet, restored.notifyWhen)
         assertEquals(null, restored.baselineValue)
-        assertEquals(false, File(file.parentFile, file.name + ".corrupt").exists())
+        assertEquals(emptyList<File>(), file.corruptCopies())
     }
 
     @Test fun oldReaderCanStillReadEveryPlanAfterConditionStateIsSaved() {
@@ -74,6 +174,36 @@ class FileTriggerStoreTest {
         assertEquals(ConditionNotify.EachTimeMet, FileTriggerStore(file).get("price")!!.notifyWhen)
     }
 
+    @Test fun executionWindowsSurviveEditsAndReopenWithoutChangingLegacySchema() {
+        val file = Files.createTempDirectory("trigger-window").resolve("triggers.json").toFile()
+        val store = FileTriggerStore(file)
+        val original = TriggerDefinition("windowed", "thread", "check", 1_000)
+        store.upsert(original)
+        val primary = file.readText()
+        val edited = original.copy(
+            executionWindowZone = "Asia/Shanghai",
+            executionWindows = listOf(com.wangzan101.mika.core.trigger.ExecutionWindow(22 * 60, 2 * 60)),
+        )
+
+        assertTrue(store.edit(edited))
+        assertEquals(primary, file.readText())
+        assertEquals(edited, FileTriggerStore(file).get(original.id))
+        assertEquals(false, file.readText().contains("executionWindow"))
+        Json.decodeFromString<TriggerSnapshot>(file.readText())
+    }
+
+    @Test fun damagedExecutionWindowExtensionDoesNotDamageMainPlans() {
+        val file = Files.createTempDirectory("trigger-window").resolve("triggers.json").toFile()
+        FileTriggerStore(file).upsert(TriggerDefinition("windowed", "thread", "check", 1_000))
+        val sidecar = File(file.parentFile, file.name + ".conditions")
+        sidecar.writeText("""{"states":{"windowed":{"executionWindowZone":"not/a zone","executionWindows":[{"startMinute":1320,"endMinute":120,"days":[]}]}}}""")
+
+        val restored = FileTriggerStore(file).get("windowed")!!
+        assertEquals("windowed", restored.id)
+        assertTrue(restored.executionWindows.isEmpty())
+        assertEquals(emptyList<File>(), file.corruptCopies())
+    }
+
     @Test fun damagedConditionSidecarDoesNotDamageMainPlans() {
         val file = Files.createTempDirectory("trigger-test").resolve("triggers.json").toFile()
         FileTriggerStore(file).upsert(TriggerDefinition("fixed", "thread", "提醒", 1_000, reminderText = "喝水"))
@@ -82,7 +212,31 @@ class FileTriggerStoreTest {
 
         val restored = FileTriggerStore(file)
         assertEquals("fixed", restored.all().single().id)
-        assertEquals(true, File(file.parentFile, sidecar.name + ".corrupt").isFile)
-        assertEquals(false, File(file.parentFile, file.name + ".corrupt").exists())
+        assertEquals(1, sidecar.corruptCopies().size)
+        assertEquals(emptyList<File>(), file.corruptCopies())
+    }
+    @Test fun miniAppFeedFieldsRoundTripThroughTheSidecarOnly() {
+        val file = Files.createTempDirectory("trigger-miniapp").resolve("triggers.json").toFile()
+        val plan = TriggerDefinition("feed-1", "conv", "看现价", 1_000, intervalMs = 3_600_000,
+            source = TriggerSource.User, miniappId = "price-8c21", miniappFeed = "daily")
+        FileTriggerStore(file).upsert(plan)
+
+        assertEquals(plan, FileTriggerStore(file).get("feed-1"))
+        // 主文件不带新字段：旧版本（不认识的键会整份读不出来）照样能读
+        assertEquals(false, file.readText().contains("miniapp"))
+        assertEquals(null, Json.decodeFromString<TriggerSnapshot>(file.readText()).triggers.single().miniappId)
+    }
+
+    @Test fun plansWrittenBeforeMiniAppsStillLoad() {
+        val file = Files.createTempDirectory("trigger-old").resolve("triggers.json").toFile()
+        // 旧版本写的：主文件加一份没有小应用字段的扩展状态
+        val old = TriggerDefinition("plain", "conv", "提醒", 1_000, reminderText = "喝水")
+        file.writeText(Json.encodeToString(TriggerSnapshot.serializer(), TriggerSnapshot(listOf(old), emptyList())))
+        File(file.parentFile, file.name + ".conditions").writeText("""{"states":{"plain":{"source":"User"}}}""")
+
+        val restored = FileTriggerStore(file).get("plain")!!
+        assertEquals(old.copy(source = TriggerSource.User), restored)
+        assertEquals(null, restored.miniappId)
+        assertEquals(null, restored.miniappFeed)
     }
 }

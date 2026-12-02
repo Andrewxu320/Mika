@@ -2,27 +2,41 @@ package com.wangzan101.mika.core.general
 
 import com.wangzan101.mika.core.action.ActionRisk
 import com.wangzan101.mika.core.action.Risk as ApprovalRisk
-import com.wangzan101.mika.core.observation.Untrusted
+import com.wangzan101.mika.core.screen.observation.Untrusted
 import com.wangzan101.mika.core.prompt.Prompts
 import com.wangzan101.mika.core.tool.AgentTool
+import com.wangzan101.mika.core.tool.ArgError
 import com.wangzan101.mika.core.tool.Args
 import com.wangzan101.mika.core.tool.Risk
 import com.wangzan101.mika.core.tool.ToolContext
 import com.wangzan101.mika.core.tool.ToolDef
 import com.wangzan101.mika.core.tool.ToolExecution
 import com.wangzan101.mika.core.tool.Verb
-import com.wangzan101.mika.core.tool.int
 import com.wangzan101.mika.core.tool.bool
+import com.wangzan101.mika.core.tool.int
 import com.wangzan101.mika.core.tool.okObj
 import com.wangzan101.mika.core.tool.str
 import com.wangzan101.mika.core.tool.strArray
 import com.wangzan101.mika.core.trigger.ConditionNotify
+import com.wangzan101.mika.core.trigger.DEEPSEEK_OFF_PEAK_WINDOWS
+import com.wangzan101.mika.core.trigger.DEEPSEEK_OFF_PEAK_ZONE
+import com.wangzan101.mika.core.trigger.ExecutionWindow
+import com.wangzan101.mika.core.trigger.PlanExecutionWindow
+import com.wangzan101.mika.core.trigger.PlanRepeat
+import com.wangzan101.mika.core.trigger.PlanValidation
+import com.wangzan101.mika.core.trigger.PlanValidationException
 import com.wangzan101.mika.core.trigger.TriggerDefinition
+import com.wangzan101.mika.core.trigger.customExecutionWindow
+import com.wangzan101.mika.core.trigger.editedTrigger
 import com.wangzan101.mika.core.trigger.nextCalendarAt
+import com.wangzan101.mika.core.trigger.normalizedCalendarTimes
+import com.wangzan101.mika.core.trigger.toPlanDraft
+import com.wangzan101.mika.core.trigger.upcoming
 import java.time.Instant
-import java.time.LocalTime
 import java.time.ZoneId
 import java.util.UUID
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -34,21 +48,27 @@ internal object ScheduleTask : AgentTool {
     override val offScreen = true
     override val logged = true
     override val def = ToolDef("schedule_task", Prompts.tool("schedule_task"), mapOf(
-        "op" to str("create (default), list, pause, resume, delete, run_now, or reschedule.",
-            listOf("create", "list", "pause", "resume", "delete", "run_now", "reschedule")),
-        "triggerId" to str("Plan ID returned by list or create; required for pause/resume/delete/run_now/reschedule."),
+        "op" to str("create (default), list, edit, pause, resume, delete, run_now, or reschedule.",
+            listOf("create", "list", "edit", "pause", "resume", "delete", "run_now", "reschedule")),
+        "triggerId" to str("Plan ID returned by list or create; required for edit/pause/resume/delete/run_now/reschedule."),
         "goal" to str("What to do when the time arrives."),
-        "at" to str("Optional first time as ISO 8601 with timezone. Required unless repeatAt is given."),
-        "intervalMinutes" to int("Optional repeat interval in minutes; omit for one time.", 1, 525600),
-        "repeatAt" to str("Optional daily local clock time HH:mm, e.g. 09:00. Use for 'every day at 9' rather than a 1440-minute interval."),
-        "repeatZone" to str("IANA time zone for repeatAt, e.g. Asia/Shanghai; defaults to this device's zone."),
-        "weekdays" to strArray("Optional days for repeatAt: MON,TUE,WED,THU,FRI,SAT,SUN. Omit for every day.", 7),
-        "condition" to str("Optional read only condition to check using web or sandbox before running the goal."),
+        "at" to str("Optional first time as ISO 8601 with timezone. Required on create unless repeatAt or repeatTimes is given."),
+        "intervalMinutes" to int("Repeat interval in minutes. For edit only, 0 clears the interval and makes it a one-time plan.", 0, 525600),
+        "repeatAt" to str("Daily local clock HH:mm, e.g. 09:00. Alternative to repeatTimes. For edit only, an empty string clears calendar repetition."),
+        "repeatTimes" to strArray("Daily local clocks HH:mm, e.g. [\"08:00\",\"20:00\"]. Alternative to repeatAt; duplicates are merged. For edit, [] clears calendar repetition.", 1440),
+        "repeatZone" to str("IANA time zone for repeatAt/repeatTimes, e.g. Asia/Shanghai; defaults to this device's zone."),
+        "weekdays" to strArray("Optional days for repeatAt/repeatTimes: MON,TUE,WED,THU,FRI,SAT,SUN. Omit for every day.", 7),
+        "condition" to str("Read only condition checked before the goal. For edit, an empty string removes it."),
         "notifyWhen" to str("With condition: becomes_met (default) runs the goal only when the condition changes from not met to met; each_time_met runs it on every check that finds it met.",
             listOf("becomes_met", "each_time_met")),
-        "cooldownMinutes" to int("With condition: minimum minutes between two runs of the goal; a met check inside the cooldown is skipped, and the next check after it ends can run the goal.", 1, 525600),
-        "reminder" to str("Optional fixed reminder text. If provided, deliver it directly at the scheduled time without running the model."),
+        "cooldownMinutes" to int("With condition: minimum minutes between goal runs. For edit, 0 clears the cooldown.", 0, 525600),
+        "reminder" to str("Fixed reminder text, delivered without a model. For edit, an empty string switches back to a normal task."),
         "whenIdle" to bool("If true, run only while no foreground task is active; the watchdog retries while busy."),
+        "executionWindow" to str("When model work may run: anytime (default), deepseek_off_peak, or custom. Due runs wait for the next opening; run_now and fixed reminders bypass it.", listOf("anytime", "deepseek_off_peak", "custom")),
+        "executionStart" to str("With custom: local window start HH:mm. Windows may cross midnight."),
+        "executionEnd" to str("With custom: local window end HH:mm, or 24:00. Must differ from executionStart."),
+        "executionZone" to str("With custom: IANA time zone; defaults to the device's zone. DeepSeek off-peak always uses UTC and avoids weekday 01:00-04:00 and 06:00-10:00 peak hours; weekends are all day."),
+        "enabled" to bool("Whether this plan is enabled; omitted on edit preserves its paused/enabled state."),
     ), emptyList())
 
     override fun available(ctx: ToolContext) = ctx.config.scheduleTrigger != null || ctx.config.scheduleAdmin != null
@@ -65,8 +85,21 @@ internal object ScheduleTask : AgentTool {
                         put("nextAtMs", plan.nextAtMs); put("nextAt", Instant.ofEpochMilli(plan.nextAtMs).toString())
                         plan.reminderText?.let { put("reminder", it) }
                         plan.intervalMs?.let { put("intervalMinutes", it / 60_000) }
-                        plan.calendarTime?.let { put("repeatAt", it) }
+                        if (plan.calendarTimes.isNotEmpty()) {
+                            put("repeatTimes", buildJsonArray { plan.calendarClocks().forEach { add(JsonPrimitive(it)) } })
+                        } else plan.calendarTime?.let { put("repeatAt", it) }
                         plan.calendarZone?.let { put("repeatZone", it) }
+                        put("weekdays", buildJsonArray { plan.calendarDays.forEach { add(JsonPrimitive(java.time.DayOfWeek.of(it).name.take(3))) } })
+                        put("whenIdle", plan.idleOnly)
+                        val execution = plan.toPlanDraft()
+                        put("executionWindow", windowWire(execution.executionWindow))
+                        if (execution.executionWindow != PlanExecutionWindow.Anytime) {
+                            put("executionZone", plan.executionWindowZone)
+                            if (execution.executionWindow == PlanExecutionWindow.Custom) {
+                                put("executionStart", execution.windowStart)
+                                put("executionEnd", execution.windowEnd)
+                            }
+                        }
                         plan.conditionGoal?.let { put("condition", it); put("notifyWhen", plan.notifyWhen.wire) }
                         plan.cooldownMs?.let { put("cooldownMinutes", it / 60_000) }
                         plan.lastValue?.let { put("lastValue", Untrusted.wrap(it)) }
@@ -75,6 +108,20 @@ internal object ScheduleTask : AgentTool {
                 } })
             })
             val id = a.str("triggerId") ?: return ToolExecution(okObj { put("changed", false); put("reason", "missing_trigger_id") })
+            if (op == "edit") {
+                val edited = try { admin.edit(thread, id) { current -> editedPlan(a, current) } } catch (e: PlanValidationException) {
+                    return ToolExecution(okObj { put("changed", false); put("reason", "invalid_plan"); put("detail", e.reason.name) })
+                } ?: return ToolExecution(okObj { put("changed", false); put("reason", "plan_not_found") })
+                val updated = edited.plan
+                val saved = edited.scheduled
+                return ToolExecution(committed = true, content = okObj {
+                    put("changed", true); put("triggerId", id); put("enabled", updated.enabled)
+                    put("nextAt", Instant.ofEpochMilli(updated.nextAtMs).toString())
+                    put("upcoming", buildJsonArray { upcoming(updated, System.currentTimeMillis(), 3).forEach { add(JsonPrimitive(Instant.ofEpochMilli(it).toString())) } })
+                    if (!saved.onTime) { put("exactAlarm", false); put("userNotified", saved.userNotified)
+                        put("message", "Saved, but the phone has not granted alarms & reminders permission; this plan may run late or not start. Tell the user plainly.") }
+                })
+            }
             val changed = when (op) {
                 "pause" -> admin.setEnabled(thread, id, false)
                 "resume" -> admin.setEnabled(thread, id, true)
@@ -88,7 +135,8 @@ internal object ScheduleTask : AgentTool {
                 }
                 else -> return ToolExecution(okObj { put("changed", false); put("reason", "invalid_op") })
             }
-            return ToolExecution(okObj {
+            // 立即跑一次(run_now)只是让计划现在开跑,不是改了计划本身
+            return ToolExecution(committed = changed && op != "run_now", content = okObj {
                 put("changed", changed)
                 // 计划在、却没改成:只有恢复认领过(跑过或正在跑)的一次性计划会这样
                 if (!changed) put("reason", if (op == "resume" && admin.list(thread).any { it.id == id }) "already_ran" else "plan_not_found")
@@ -97,30 +145,44 @@ internal object ScheduleTask : AgentTool {
         val goal = a.str("goal", max = 4000) ?: return ToolExecution(okObj { put("scheduled", false); put("reason", "missing_goal") })
         val first = a.str("at")
         val repeatAt = a.str("repeatAt")
+        val repeatTimes = a.strList("repeatTimes", 1, 1440, itemMax = 8)
+        if (repeatAt != null && repeatTimes != null) return ToolExecution(okObj { put("scheduled", false); put("reason", "repeat_clock_conflict") })
+        val clocks = runCatching { (repeatTimes ?: repeatAt?.let(::listOf))?.let(::normalizedCalendarTimes) }
+            .getOrElse { return ToolExecution(okObj { put("scheduled", false); put("reason", "invalid_time") }) }
         val interval = a.int("intervalMinutes", 1, 525600)?.toLong()?.times(60_000)
-        if (repeatAt != null && interval != null) return ToolExecution(okObj {
+        if (clocks != null && interval != null) return ToolExecution(okObj {
             put("scheduled", false); put("reason", "repeat_and_interval_conflict")
         })
         val zone = a.str("repeatZone") ?: ZoneId.systemDefault().id
         val days = a.strList("weekdays", 1, 7)?.map { day ->
             listOf("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN").indexOf(day.uppercase()) + 1
         }.orEmpty()
-        if (days.any { it == 0 } || (repeatAt == null && days.isNotEmpty())) return ToolExecution(okObj {
+        if (days.any { it == 0 } || (clocks == null && days.isNotEmpty())) return ToolExecution(okObj {
             put("scheduled", false); put("reason", "invalid_weekdays")
         })
         val at = runCatching {
             val firstMs = first?.let { Instant.parse(it).toEpochMilli() }
-            if (repeatAt == null) firstMs ?: error("missing time")
+            if (clocks == null) firstMs ?: error("missing time")
             else {
-                LocalTime.parse(repeatAt)
                 ZoneId.of(zone)
-                nextCalendarAt(repeatAt, zone, days, maxOf(System.currentTimeMillis(), (firstMs ?: 0) - 1))
+                nextCalendarAt(clocks, zone, days, maxOf(System.currentTimeMillis(), (firstMs ?: 0) - 1))
             }
         }.getOrElse { return ToolExecution(okObj { put("scheduled", false); put("reason", "invalid_time") }) }
+        // 一次性计划的时间已过就拒绝,和 reschedule、手动编辑、外部广播一致;否则存下后马上执行。
+        // 固定间隔的照收:模型常把 `at` 填成现在表示「从现在开始每 N 分钟」,马上跑第一次正是用户要的
+        if (clocks == null && interval == null && at <= System.currentTimeMillis()) return ToolExecution(okObj {
+            put("scheduled", false); put("reason", "time_not_future")
+        })
         val condition = a.str("condition", max = 2000)
         val reminder = a.str("reminder", max = 2000)
         if (reminder != null && condition != null) return ToolExecution(okObj {
             put("scheduled", false); put("reason", "reminder_and_condition_conflict")
+        })
+        val execution = try { executionSpec(a) } catch (e: PlanValidationException) {
+            return ToolExecution(okObj { put("scheduled", false); put("reason", "invalid_execution_window") })
+        }
+        if (reminder != null && execution.mode != PlanExecutionWindow.Anytime) return ToolExecution(okObj {
+            put("scheduled", false); put("reason", "reminder_execution_window_conflict")
         })
         val notifyRaw = a.str("notifyWhen")
         val cooldown = a.int("cooldownMinutes", 1, 525600)?.toLong()?.times(60_000)
@@ -131,13 +193,15 @@ internal object ScheduleTask : AgentTool {
             ?: return ToolExecution(okObj { put("scheduled", false); put("reason", "invalid_notify_when") })
         val trigger = TriggerDefinition(UUID.randomUUID().toString(), thread, goal, at, interval, condition,
             idleOnly = a.bool("whenIdle", false), reminderText = reminder,
-            calendarTime = repeatAt, calendarZone = if (repeatAt != null) zone else null, calendarDays = days,
-            notifyWhen = notifyWhen, cooldownMs = cooldown)
+            calendarTime = clocks?.first(), calendarZone = if (clocks != null) zone else null, calendarDays = days,
+            notifyWhen = notifyWhen, cooldownMs = cooldown, enabled = a.bool("enabled", true),
+            calendarTimes = clocks?.takeIf { it.size > 1 }.orEmpty(),
+            executionWindowZone = execution.zone, executionWindows = execution.windows)
         val create = ctx.config.scheduleTrigger ?: return ToolExecution(okObj {
             put("scheduled", false); put("reason", "unavailable")
         })
         val saved = create(trigger)
-        return ToolExecution(okObj {
+        return ToolExecution(committed = true, content = okObj {
             put("scheduled", true); put("triggerId", trigger.id); put("atMs", at)
             if (!saved.onTime) {
                 put("exactAlarm", false)
@@ -148,5 +212,108 @@ internal object ScheduleTask : AgentTool {
                     "Tell the user plainly that scheduled tasks need this permission and that it can be turned on from Mika's scheduled tasks page.")
             }
         })
+    }
+
+    private data class ExecutionSpec(
+        val mode: PlanExecutionWindow,
+        val zone: String?,
+        val windows: List<ExecutionWindow>,
+        val start: String,
+        val end: String,
+    )
+
+    private fun invalidWindow(): Nothing = throw PlanValidationException(PlanValidation.InvalidExecutionWindow)
+
+    /** 省略时编辑保留原窗口；自定义时间、时区与手动编辑器共用解析规则。 */
+    private fun executionSpec(a: Args, original: TriggerDefinition? = null): ExecutionSpec {
+        val previous = original?.toPlanDraft()
+        val raw = a.str("executionWindow")
+        if (original == null && raw == null && listOf("executionStart", "executionEnd", "executionZone").any { a.o[it] != null }) invalidWindow()
+        val mode = when (raw) {
+            null -> previous?.executionWindow ?: PlanExecutionWindow.Anytime
+            "anytime" -> PlanExecutionWindow.Anytime
+            "deepseek_off_peak" -> PlanExecutionWindow.DeepSeekOffPeak
+            "custom" -> PlanExecutionWindow.Custom
+            else -> invalidWindow()
+        }
+        val start = a.str("executionStart") ?: previous?.windowStart ?: "22:00"
+        val end = a.str("executionEnd") ?: previous?.windowEnd ?: "02:00"
+        return when (mode) {
+            PlanExecutionWindow.Anytime -> ExecutionSpec(mode, null, emptyList(), start, end)
+            PlanExecutionWindow.DeepSeekOffPeak -> ExecutionSpec(mode, DEEPSEEK_OFF_PEAK_ZONE, DEEPSEEK_OFF_PEAK_WINDOWS, start, end)
+            PlanExecutionWindow.Custom -> {
+                val zone = a.str("executionZone") ?: original?.executionWindowZone?.takeIf {
+                    previous?.executionWindow == PlanExecutionWindow.Custom
+                } ?: ZoneId.systemDefault().id
+                val window = try {
+                    ZoneId.of(zone)
+                    customExecutionWindow(start, end)
+                } catch (e: Exception) {
+                    invalidWindow()
+                }
+                ExecutionSpec(mode, zone, listOf(window), start, end)
+            }
+        }
+    }
+
+    private fun windowWire(mode: PlanExecutionWindow): String = when (mode) {
+        PlanExecutionWindow.Anytime -> "anytime"
+        PlanExecutionWindow.DeepSeekOffPeak -> "deepseek_off_peak"
+        PlanExecutionWindow.Custom -> "custom"
+    }
+
+    /** 缺省字段保留；清空钟点/间隔、条件、提醒和冷却有显式的空值语义。验证与页面共用。 */
+    private fun editedPlan(a: Args, original: TriggerDefinition): TriggerDefinition {
+        val goal = a.str("goal", max = 4000) ?: original.goal
+        val reminder = a.str("reminder", min = 0, max = 2000)?.trim()?.ifEmpty { null }
+            .let { if (a.o["reminder"] == null || a.o["reminder"] is JsonNull) original.reminderText else it }
+        val condition = a.str("condition", min = 0, max = 2000)?.trim() ?: original.conditionGoal.orEmpty()
+        val execution = executionSpec(a, original)
+        if (reminder != null && a.str("executionWindow") != null && execution.mode != PlanExecutionWindow.Anytime) invalidWindow()
+        val clock = a.str("repeatAt", min = 0)
+        val times = a.strList("repeatTimes", 0, 1440, itemMax = 8)
+        if (clock != null && times != null) throw ArgError("repeatTimes", "use repeatAt or repeatTimes, not both")
+        var clocks = times ?: clock?.let { if (it.isBlank()) emptyList() else listOf(it) } ?: original.calendarClocks()
+        val minutes = a.int("intervalMinutes", 0, 525600)
+        var interval = minutes?.toLong()?.times(60_000)?.takeIf { it > 0 } ?: original.intervalMs.takeIf { minutes == null }
+        if ((times != null || clock != null) && clocks.isNotEmpty()) {
+            if (minutes != null && minutes > 0) throw ArgError("intervalMinutes", "cannot combine interval and calendar clocks")
+            interval = null
+        } else if (minutes != null && minutes > 0) clocks = emptyList()
+        val weekdays = a.strList("weekdays", 0, 7)?.map { day ->
+            listOf("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN").indexOf(day.uppercase()) + 1
+        } ?: original.calendarDays
+        if (weekdays.any { it == 0 } || (clocks.isEmpty() && a.o["weekdays"] != null && weekdays.isNotEmpty()))
+            throw ArgError("weekdays", "requires calendar clocks and valid weekdays")
+        val notify = a.str("notifyWhen")?.let { ConditionNotify.ofWire(it) ?: throw ArgError("notifyWhen", "unknown mode") }
+            ?: original.notifyWhen
+        val cooldown = a.int("cooldownMinutes", 0, 525600)
+        if (condition.isBlank() && (a.str("notifyWhen") != null || (cooldown ?: 0) > 0))
+            throw ArgError("condition", "notifyWhen and cooldown require a condition")
+        val at = a.str("at") ?: Instant.ofEpochMilli(original.nextAtMs).toString()
+        val now = System.currentTimeMillis()
+        val draft = original.toPlanDraft().copy(
+            content = reminder ?: goal, reminder = reminder != null, condition = condition,
+            firstAt = at, intervalMinutes = ((interval ?: 0) / 60_000).toString(),
+            clock = clocks.joinToString(", "), zone = a.str("repeatZone") ?: original.calendarZone ?: ZoneId.systemDefault().id,
+            weekdays = weekdays.toSet(),
+            repeat = when { clocks.isNotEmpty() -> if (weekdays.isEmpty()) PlanRepeat.Daily else PlanRepeat.Weekly
+                interval != null -> PlanRepeat.Interval; else -> PlanRepeat.Once },
+            whenIdle = a.bool("whenIdle", original.idleOnly), enabled = a.bool("enabled", original.enabled), notifyWhen = notify,
+            cooldownMinutes = cooldown?.takeIf { it > 0 }?.toString() ?: if (cooldown == null) original.cooldownMs?.let { (it / 60_000).toString() }.orEmpty() else "",
+            executionWindow = execution.mode, windowStart = execution.start, windowEnd = execution.end,
+            executionZone = execution.zone ?: original.toPlanDraft().executionZone,
+        )
+        val floor = if (clocks.isNotEmpty() && a.str("at") != null) {
+            val first = runCatching { Instant.parse(at).toEpochMilli() }.getOrElse { throw ArgError("at", "must be ISO 8601 with timezone") }
+            maxOf(now, first - 1)
+        } else now
+        // 预授权的号码是用户为这件事、这个时机同意的:模型改了目标或条件就作废,要用户回编辑界面重新开
+        val keepsCallAuthorization = goal == original.goal && reminder == null && draft.condition.trim().ifEmpty { null } == original.conditionGoal
+        val updated = editedTrigger(draft, original, original.id, original.threadId, floor).copy(goal = goal, reminderText = reminder,
+            preauthorizedCallNumber = original.preauthorizedCallNumber.takeIf { keepsCallAuthorization })
+        val timingChanged = listOf("at", "intervalMinutes", "repeatAt", "repeatTimes", "repeatZone", "weekdays")
+            .any { a.o[it] != null && a.o[it] !is JsonNull }
+        return if (timingChanged) updated else updated.copy(nextAtMs = original.nextAtMs)
     }
 }

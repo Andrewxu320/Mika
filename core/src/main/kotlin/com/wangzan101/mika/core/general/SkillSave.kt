@@ -1,15 +1,15 @@
 package com.wangzan101.mika.core.general
 
 import com.wangzan101.mika.core.agent.DO_STEPS_TOOL
-import com.wangzan101.mika.core.knowledge.FrontMatter
-import com.wangzan101.mika.core.knowledge.PERSONAL_KIND
-import com.wangzan101.mika.core.memory.SensitiveFilter
+import com.wangzan101.mika.core.learn.knowledge.FrontMatter
+import com.wangzan101.mika.core.learn.knowledge.PERSONAL_KIND
+import com.wangzan101.mika.core.learn.memory.SensitiveFilter
 import com.wangzan101.mika.core.prompt.Feedback
 import com.wangzan101.mika.core.prompt.Prompts
-import com.wangzan101.mika.core.skills.PersonalSkill
-import com.wangzan101.mika.core.skills.PersonalSkills
-import com.wangzan101.mika.core.skills.SkillDrafter
-import com.wangzan101.mika.core.skills.SkillStatus
+import com.wangzan101.mika.core.learn.skills.PersonalSkill
+import com.wangzan101.mika.core.learn.skills.PersonalSkills
+import com.wangzan101.mika.core.learn.skills.SkillDrafter
+import com.wangzan101.mika.core.learn.skills.SkillStatus
 import com.wangzan101.mika.core.tool.AgentTool
 import com.wangzan101.mika.core.tool.Args
 import com.wangzan101.mika.core.tool.Risk
@@ -67,6 +67,9 @@ internal object SkillSave : AgentTool {
         if (store.pending().any { it.name == name }) return fail("draft_pending", Feedback.format("skill.draft_pending", "name" to name))
 
         val existing = store.get(name)
+        // 导入的别家技能原样保存:不在它上面改写,学到的另起一份
+        if (existing?.standardImport == true) return fail("imported_skill",
+            "'$name' is a skill the user imported from elsewhere and is kept as published; save what you learned as a new skill with another name.")
         if (existing != null) {
             val current = PersonalSkills.version(existing.markdown)
             if (version == null) return fail("exists", Feedback.format("skill.exists", "name" to name))

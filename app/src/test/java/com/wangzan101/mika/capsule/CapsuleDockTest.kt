@@ -2,6 +2,7 @@ package com.wangzan101.mika.capsule
 
 import com.wangzan101.mika.cap.phone.a11y.OverlayArea
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CapsuleDockTest {
@@ -48,6 +49,14 @@ class CapsuleDockTest {
         assertEquals(400, CapsuleDocking.dragX(400, area, 200))
     }
 
+    @Test fun tuckedBallStartsAtThePhysicalEdge() {
+        // 从半圆拖出来的一颗贴着实边(看得见的从 0 起、到 1000 为止),之后从这儿跟手
+        assertEquals(-10, CapsuleDocking.tuckedX(DockSide.Left, area, 56))
+        assertEquals(1010 - 56, CapsuleDocking.tuckedX(DockSide.Right, area, 56))
+        assertEquals(-10, CapsuleDocking.dragX(CapsuleDocking.tuckedX(DockSide.Left, area, 56) - 400, area, 56))
+        assertEquals(1010 - 56, CapsuleDocking.dragX(CapsuleDocking.tuckedX(DockSide.Right, area, 56) + 400, area, 56))
+    }
+
     @Test fun releaseSnapsToTheNearestSide() {
         assertEquals(CapsuleDock(DockSide.Left, 0f), CapsuleDocking.release(250, 90, 200, 100, area))
         assertEquals(DockSide.Right, CapsuleDocking.release(450, 500, 200, 100, area).side)
@@ -87,6 +96,22 @@ class CapsuleDockTest {
         val landscapeUp = landscape.above(600, gap = 20, room = 10)
         val rotatedY = CapsuleDocking.y(dock.fraction, landscape, 100)
         assertEquals(rotatedY, CapsuleDocking.fitY(rotatedY, landscapeUp, 100))
+    }
+
+    @Test fun cardKeepsTheTallestImeOfThisRound() {
+        val jump = 300
+        // 输入法弹出:上边 1200,记下来
+        assertEquals(1200, CapsuleDocking.tallestImeTop(null, 1200, jump))
+        // 打拼音多出一行候选(键盘变高,上边到了 1120):马上跟,卡片不留在输入法后面
+        assertEquals(1120, CapsuleDocking.tallestImeTop(1200, 1120, jump))
+        // 候选行收回去(上边回到 1200):只矮了一行,不跟
+        assertEquals(1120, CapsuleDocking.tallestImeTop(1120, 1200, jump))
+        // 换成旁边高一点的输入法(矮不到一个门槛):也不跟
+        assertEquals(1120, CapsuleDocking.tallestImeTop(1120, 1400, jump))
+        // 换成表情面板再换回来这种一下矮很多:跟,卡片还原
+        assertEquals(1500, CapsuleDocking.tallestImeTop(1120, 1500, jump))
+        // 收起:清掉,下次弹出重新记
+        assertNull(CapsuleDocking.tallestImeTop(1500, null, jump))
     }
 
     // ---------- 卡片 ----------

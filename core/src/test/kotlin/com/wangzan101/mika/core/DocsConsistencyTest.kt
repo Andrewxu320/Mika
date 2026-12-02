@@ -1,6 +1,9 @@
 package com.wangzan101.mika.core
 
 import com.wangzan101.mika.core.assembly.knownToolNames
+import com.wangzan101.mika.core.frontdesk.DeskToolSet
+import com.wangzan101.mika.core.frontdesk.DeskTools
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -30,6 +33,7 @@ class DocsConsistencyTest {
         root.walkTopDown().onEnter { it.name !in skipDirs }.filter { it.isFile }
             .map { it.relativeTo(root).invariantSeparatorsPath }.toList()
     }
+    private val repoFileNames: Set<String> by lazy { repoFiles.map { it.substringAfterLast('/') }.toSet() }
     private val repoDirs: List<String> by lazy {
         root.walkTopDown().onEnter { it.name !in skipDirs }.filter { it.isDirectory && it != root }
             .map { it.relativeTo(root).invariantSeparatorsPath }.toList()
@@ -41,6 +45,17 @@ class DocsConsistencyTest {
     }
     private val sourceText: String by lazy { sourceFiles.joinToString("\n") { it.readText() } }
     private val sourceNames: Set<String> by lazy { sourceFiles.map { it.nameWithoutExtension }.toSet() }
+
+    /** 源码里 class/object/interface/typealias 声明过的名字。先扫一遍成集合,不为每个类名重扫整份源码。 */
+    private val declaredNames: Set<String> by lazy {
+        Regex("""\b(?:class|object|interface|typealias)\s+(\w+)\b""").findAll(sourceText).map { it.groupValues[1] }.toSet()
+    }
+
+    /** 从本仓库以外的包导入过的名字:`import a.b.C.D` 里第一段以后的每一段(C、D)。 */
+    private val outsideImportNames: Set<String> by lazy {
+        Regex("""(?m)^import\s+(?!com\.wangzan101\.mika\.)([\w.]+)""").findAll(sourceText)
+            .flatMap { it.groupValues[1].split('.').drop(1) }.filter { it.isNotEmpty() }.toSet()
+    }
 
     private fun docs(): List<File> {
         val list = mutableListOf(File(root, "README.md"), File(root, "eval/README.md"), File(root, "tools/sandbox/README.md"))
@@ -60,10 +75,30 @@ class DocsConsistencyTest {
     private val notIdentifier = Regex("""[\s<>*…{}()=:"'$,;|#]""")
     private val pathExtensions = setOf("kt", "kts", "java", "md", "json", "xml", "txt", "yml", "yaml", "gradle", "toml", "properties", "py", "sh", "js", "html", "pro", "aidl", "cpp", "h")
     private val tool = Regex("""[a-z][a-z0-9]*(_[a-z0-9]+)+""")
+    // 状态码不是模型工具名,即使其前缀与工具相同;微信消息里的字段名、评测题的核对项类型(eval/README.md)也一样(不是发给模型的工具)。
+    private val nonToolNames = setOf("copy_not_found", "copy_not_opened", "task_progress", "image_item", "miniapp_has")
+
+    /**
+     * 前台(聊天、通话)注册给模型的工具:定义在 [DeskTools],不在 Agent 的工具表里,文档提到它们时按「确实存在」放过。
+     * 另加早先通话设计稿里的 `mika_request`:前台上线后已由这些工具取代,设计稿记的是当时的方案,不改。
+     */
+    private val sessionToolNames: Set<String> =
+        DeskToolSet.entries.flatMap(DeskTools::specs).map { it["name"]!!.jsonPrimitive.content }.toSet() + "mika_request"
     private val classLike = Regex("""[A-Z][A-Za-z0-9]*""")
 
     private val toolNames: Set<String> by lazy { knownToolNames() }
     private val toolPrefixes: Set<String> by lazy { toolNames.map { it.substringBefore('_') }.toSet() }
+
+    /**
+     * 电脑/远程 API 的名字,不是发给模型的工具名。`mika_` 现在是自身工具的前缀,文档里这些
+     * 远程调用名不能再靠「前缀不认识」自动放过,逐个列出来。
+     */
+    private val remoteApiNames = setOf(
+        "mika_run_task", "mika_task_status", "mika_wait_task", "mika_answer", "mika_steer_task",
+        "mika_cancel_task", "mika_list_tasks", "mika_device_state", "mika_wake_device", "mika_unlock_device",
+        // 电脑侧控制 API 的名字(不是发给模型的工具);`task_` 因 task_memory_* 成了工具前缀后也要逐个列出。
+        "task_steer", "task_id", "task_recovery", "task_files", "task_interrupted", "task_result_v2",
+    )
 
     private fun isPath(s: String): Boolean =
         !s.startsWith("/") && !s.startsWith("~") && "://" !in s &&
@@ -91,7 +126,7 @@ class DocsConsistencyTest {
             return repoFiles.any { f -> f.startsWith(head) && (f.endsWith("/$tail") || f.substringBeforeLast('.').endsWith("/$tail")) }
         }
         if ('/' !in clean) {
-            return if (clean.substringAfterLast('.', "") in codeExtensions) repoFiles.any { it == clean || it.endsWith("/$clean") } else true
+            return if (clean.substringAfterLast('.', "") in codeExtensions) clean in repoFileNames else true
         }
         val first = clean.substringBefore('/')
         if (first !in topLevel) return true
@@ -103,10 +138,9 @@ class DocsConsistencyTest {
     }
 
     private fun classExists(name: String): Boolean =
-        name in sourceNames || Regex("""\b(class|object|interface|typealias)\s+$name\b""").containsMatchIn(sourceText)
+        name in sourceNames || name in declaredNames
 
-    private fun importedFromOutside(name: String): Boolean =
-        Regex("""(?m)^import\s+(?!com\.wangzan101\.mika\.)[\w.]+\.$name\b""").containsMatchIn(sourceText)
+    private fun importedFromOutside(name: String): Boolean = name in outsideImportNames
 
     private fun problems(doc: File): List<String> {
         val rel = doc.relativeTo(root).invariantSeparatorsPath
@@ -114,7 +148,7 @@ class DocsConsistencyTest {
             if (notIdentifier.containsMatchIn(s)) return@mapNotNull null
             when {
                 isPath(s) -> if (pathExists(s)) null else "$rel: 路径 `$s` 在仓库里找不到"
-                tool.matches(s) -> if (s.substringBefore('_') !in toolPrefixes || s in toolNames) null else "$rel: 工具名 `$s` 不在现有工具里"
+                tool.matches(s) -> if (s in remoteApiNames || s in nonToolNames || s in sessionToolNames || s.substringBefore('_') !in toolPrefixes || s in toolNames) null else "$rel: 工具名 `$s` 不在现有工具里"
                 classLike.matches(s) && s.count { it.isUpperCase() } >= 2 && s.any { it.isLowerCase() } ->
                     if (classExists(s) || importedFromOutside(s)) null else "$rel: 类名 `$s` 在 core/app 的源码里找不到"
                 else -> null
@@ -158,11 +192,16 @@ class DocsConsistencyTest {
         assertTrue("没找到文档", docs().size >= 5)
         assertTrue(toolNames.contains("knowledge_read"))
         assertTrue(classExists("ToolDef"))
+        // 前台的工具(聊天、通话都注册)文档里提到时算存在
+        assertTrue(sessionToolNames.containsAll(listOf("dispatch_task", "add_to_task", "answer_task", "cancel_task", "ask_owner")))
         assertTrue(spans(docs().joinToString("\n") { it.readText() }).size > 50)
     }
 
     @Test fun docsMentionOnlyThingsThatExist() {
-        val bad = docs().flatMap(::problems)
+        // Implementation plans intentionally name files and classes that later tasks will create.
+        val bad = docs().filterNot {
+            it.relativeTo(root).invariantSeparatorsPath.startsWith("docs/design/plans/")
+        }.flatMap(::problems)
         assertTrue("文档里提到了仓库里没有的东西:\n" + bad.joinToString("\n"), bad.isEmpty())
     }
 }

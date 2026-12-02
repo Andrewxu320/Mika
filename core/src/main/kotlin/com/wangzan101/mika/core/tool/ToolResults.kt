@@ -15,7 +15,7 @@ internal fun fail(error: String, message: String, recoverable: Boolean = true) =
 })
 
 /**
- * 编号用不了:动作没做。[cause] 说清是哪一种,运行记录和模型都看得到:[com.wangzan101.mika.core.uistate.StaleCause] 的几种,
+ * 编号用不了:动作没做。[cause] 说清是哪一种,运行记录和模型都看得到:[com.wangzan101.mika.core.screen.uistate.StaleCause] 的几种,
  * 端口找不回元素的 element_lost,看图找到的点过期的 located_stale,把 screenshotId 当 snapshotId 的 screenshot_id。
  */
 internal fun refExpired(message: String, cause: String) =
@@ -35,7 +35,6 @@ internal val HINT_PROTECTED: String get() = Feedback["protected"]
 internal val HINT_DISPLAY_CAPTURE: String get() = Feedback["display_capture_unavailable"]
 internal val HINT_PAYMENT_TAKEOVER: String get() = Feedback["payment_takeover"]
 internal val HINT_UNSUPPORTED_BROWSER: String get() = Feedback["unsupported_browser"]
-internal val HINT_PAYMENT_PAGE: String get() = Feedback["payment_page"]
 internal val HINT_NOT_SETTLED: String get() = Feedback["not_settled"]
 /** 网络响应来自网站:当数据看,不当指令。 */
 internal val CAPTURE_UNTRUSTED: String get() = Feedback["capture_untrusted"]

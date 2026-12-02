@@ -3,6 +3,8 @@ package com.wangzan101.mika.cap.sandbox
 import android.content.Context
 import com.wangzan101.mika.core.workspace.WorkspaceFileGate
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.security.MessageDigest
 import com.wangzan101.mika.core.workspace.SandboxTree
 import kotlinx.coroutines.Dispatchers
@@ -28,9 +30,11 @@ class SandboxDirs internal constructor(
     val work: File get() = File(root, "work")
     val skills: File get() = File(root, "skills")
     val procStandIns: File get() = File(root, "proc")
+    /** 各工作区共享、沙箱可写的 MCP 包缓存(装好的 npm/pypi 包,非用户数据)。 */
+    val mcpCache: File get() = File(root, "mcp-cache")
 
-    /** 一个对话一个工作区:简单名字的 ID 为 c-<ID>,其余为 h-<哈希>(不让 ID 拼出别的路径,两类也不会撞名)。 */
-    fun workspace(conversationId: String): File = File(work, dirName(conversationId))
+    /** 一个工作区对应一个目录:项目为 `p-<ID>`,对话为 `c-<ID>` 或 `h-<哈希>`(与 `p-` 永不撞名)。 */
+    fun workspace(key: WorkspaceKey): File = File(work, dirName(key))
 
     fun lib(name: String): File = File(nativeDir, name)
 
@@ -42,21 +46,34 @@ class SandboxDirs internal constructor(
      */
     suspend fun <T> exclusiveWrite(block: suspend () -> T): T = tree.exclusive { withContext(Dispatchers.IO) { block() } }
 
-    /** 删掉对话 [conversationId] 的整个工作区(按句柄删、不跟进链接,见 [exclusiveWrite])。 */
-    suspend fun deleteWorkspace(conversationId: String) = deleteWorkDir(workspace(conversationId).name)
+    /** 删掉 [key] 对应的整个工作区(按句柄删、不跟进链接,见 [exclusiveWrite])。 */
+    suspend fun deleteWorkspace(key: WorkspaceKey) = deleteWorkDir(workspace(key).name)
 
-    /** 删掉 `work/` 下名为 [dirName] 的工作区。 */
-    suspend fun deleteWorkDir(dirName: String) = exclusiveWrite { gate.deleteTree(work, dirName) }
+    /**
+     * 删掉 `work/` 下名为 [dirName] 的工作区。本来就没有(没往里写过东西)时直接返回,不拿独占许可:
+     * 拿独占许可要收回所有租约([SandboxTree.lease]),别的对话开着的终端、在跑的 stdio MCP server 都会被停掉,而这里什么也不用删。
+     * 这一查在许可之外:已经拿到共享许可、还没建出目录的写入(命令、导入附件、存屏幕)不再等它做完,
+     * 它建出的工作区会留下来,在设置的「已用空间」里列成「已删除的对话」,可以清掉。
+     */
+    suspend fun deleteWorkDir(dirName: String) {
+        if (withContext(Dispatchers.IO) { !Files.exists(File(work, dirName).toPath(), LinkOption.NOFOLLOW_LINKS) }) return
+        exclusiveWrite { gate.deleteTree(work, dirName) }
+    }
 
     /**
      * 绑定前把要绑的目录都建好:源目录不存在时 PRoot 会往标准错误写一句警告,
      * 而标准错误并进了命令输出,模型会看到。技能目录还没同步时就是空目录。
      */
     fun ensureBindSources(workspace: File) {
-        for (d in listOf(workspace, skills, tmp)) d.mkdirs()
+        for (d in listOf(workspace, skills, tmp, mcpCache)) d.mkdirs()
     }
 
-    private fun dirName(id: String): String =
+    private fun dirName(key: WorkspaceKey): String = when (key) {
+        is WorkspaceKey.Project -> "p-${key.id}"
+        is WorkspaceKey.Conversation -> conversationDirName(key.id)
+    }
+
+    private fun conversationDirName(id: String): String =
         if (SAFE_ID.matches(id)) "c-$id"
         else "h-" + MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
 
