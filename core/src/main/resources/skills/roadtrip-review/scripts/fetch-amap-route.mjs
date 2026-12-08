@@ -106,8 +106,28 @@ function pointOf(candidate) {
 }
 
 /**
+ * 行政区名去掉后缀：`贡山县`、`贡山独龙族怒族自治县` 去完都是 `贡山…` 开头。
+ * 地理编码对县乡级地名的写法很随意（贡山县 / 贡山独龙族怒族自治县 / 贡山），
+ * 逐字比对会把同一个地方判成「不是它」。
+ */
+const ADMIN_SUFFIX_PATTERN = /(?:自治县|自治州|自治区|自治旗|特别行政区|县|区|市|镇|乡|省|旗|盟|街道)$/;
+
+function nameKey(value) {
+  return String(value ?? '').replace(/\s+/g, '').replace(ADMIN_SUFFIX_PATTERN, '');
+}
+
+/** [value] 和查询词是同一个行政区：去后缀后完全相同，或以查询词开头（`贡山` → `贡山独龙族怒族自治县`）。 */
+function sameAdminName(value, want, wantKey) {
+  const text = String(value ?? '').replace(/\s+/g, '');
+  if (text === want) return true;
+  const key = nameKey(text);
+  return key.length > 0 && (key === wantKey || (wantKey.length >= 2 && key.startsWith(wantKey)));
+}
+
+/**
  * 从地理编码的候选里挑一个能用的坐标。拿不准就返回原因，绝不硬填：
- *  - 返回的地址里要出现查询词（否则就不是同一个地方）；
+ *  - 返回的地址里要出现查询词（否则就不是同一个地方）；行政区名的「县/市/镇/乡」后缀
+ *    和「自治县」这类全称不算差异，`贡山县` 能对上 `贡山独龙族怒族自治县`；
  *  - 优先行政区级别，兴趣点/门牌号只有在对得上名字时才考虑；
  *  - 候选跨省说明有同名地点，交给用户确认；
  *  - 给了相邻停靠点时，候选必须在 [MAX_NEIGHBOUR_KM] 之内（`新都桥` 会被解析到浙江的兴趣点）。
@@ -116,9 +136,10 @@ export function chooseGeocode(candidates, { name, neighbours = [] } = {}) {
   const list = (candidates ?? []).map((candidate) => ({ candidate, point: pointOf(candidate) })).filter((item) => item.point);
   if (list.length === 0) return { ok: false, reason: '没有返回可用坐标' };
   const want = String(name ?? '').replace(/\s+/g, '');
+  const wantKey = nameKey(want);
   const named = list.filter(({ candidate: c }) => {
     const address = String(c.formatted_address ?? '').replace(/\s+/g, '');
-    return address.includes(want) || [c.province, c.city, c.district].some((v) => String(v ?? '').replace(/\s+/g, '') === want);
+    return address.includes(want) || [c.province, c.city, c.district].some((v) => sameAdminName(v, want, wantKey));
   });
   if (named.length === 0) return { ok: false, reason: `返回的地址里没有「${name}」` };
   const admin = named.filter(({ candidate: c }) => ADMIN_LEVELS.has(c.level));
@@ -483,14 +504,20 @@ export async function main(argv = process.argv.slice(2)) {
 
   let revision = null;
   const applied = results.filter((result) => !result.skipped);
+  const skipped = results.length - applied.length;
   const geocoded = geocodes.some((item) => item.ok);
+  // 这一轮有落地成果（取到几何、补到坐标、或本来就有）就不算整轮失败：
+  // 手机网络抖动、个别县乡名对不上，不该让整个脚本以退出码 1 结束 —— 那样只会招来
+  // 一轮又一轮原样重跑（一次 15 分钟的 run 里就这样白跑了 5 轮）。
+  const progressed = applied.length > 0 || skipped > 0 || geocoded;
+  const partial = failures.length > 0 && progressed;
   if (options.apply && (applied.length > 0 || geocoded)) {
     revision = applyToTrip(trip, applied, new Date().toISOString(), { alsoChanged: geocoded });
     if (revision) await writeFile(join(root, 'trip.json'), `${JSON.stringify(trip, null, 2)}\n`, 'utf8');
   }
 
   if (options.json) {
-    console.log(JSON.stringify({ ok: failures.length === 0, keySource: resolved.source, geocodes, results, failures, revision }, null, 2));
+    console.log(JSON.stringify({ ok: failures.length === 0, partial, keySource: resolved.source, geocodes, results, failures, revision }, null, 2));
   } else {
     console.log(`Key 来源：${resolved.source}`);
     if (geocodes.length > 0) {
@@ -513,9 +540,13 @@ export async function main(argv = process.argv.slice(2)) {
     if (revision) console.log(`已回写 trip.json，新修订 ${revision}（artifactRevision 已置空，需重新渲染）`);
     else if (options.apply && applied.length > 0) console.log('trip.json 无需回写（数值一致）');
     else if (options.apply) console.log('这次没有取到可回写的路段（原因见上面的失败行），trip.json 未改动');
+    if (partial) {
+      console.log(`部分完成：${failures.length} 段没取到（见上面的失败行），已落地的 ${applied.length + skipped} 段照旧可用。`);
+      console.log('可以先往下走，缺几何的段渲染时按缺失处理；要补就把这几段单独再跑一次（--leg <id>），不必整轮重来。');
+    }
   }
 
-  return failures.length === 0 ? 0 : 1;
+  return failures.length === 0 || progressed ? 0 : 1;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

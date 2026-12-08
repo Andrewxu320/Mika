@@ -2,6 +2,16 @@ import { Diagnostics } from './diagnostics.mjs';
 
 const ID_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const PLACEHOLDER_PATTERN = /^(?:tbd|todo|unknown|n\/?a|\?+)$/i;
+/**
+ * 有些位置的 `unknown` 是 schema 自己列出的合法枚举值（capability.schema.json 的
+ * `status` 就是 available/limited/unavailable/unknown），不是「不知道该填什么」的占位符：
+ * 它表示「这项能力没验证过」，按 capability-policy 就是该这么写，配一条 unknowns 记录反而重复。
+ */
+const UNKNOWN_ENUM_PATHS = [/^\/capabilities\/[^/]+\/status$/];
+
+function isEnumValue(value, path, allowed) {
+  return value.trim().toLowerCase() === 'unknown' && allowed.some((pattern) => pattern.test(path));
+}
 const SENSITIVE_KEY_PATTERN = /(?:phone|mobile|identity|passport|booking|plate|password|secret|credential|access.?token|home.?address)/i;
 const REQUIRED_TOP_LEVEL = ['schemaVersion', 'trip', 'participants', 'vehicle', 'days', 'stops', 'legs', 'risks', 'alternatives', 'capabilities', 'unknowns', 'revisions', 'assessment'];
 const GATES = ['not-executable', 'modification-required', 'executable-with-monitoring', 'insufficient-evidence', 'passed'];
@@ -149,7 +159,7 @@ export function validateTrip(trip, { routes = {}, evidence = {}, snapshots = {} 
   }
   for (const path of ['/days', '/stops', '/legs', '/risks', '/alternatives']) checkEntityMap(diagnostics, trip[path.slice(1)], path);
   walk(trip, '', (value, path) => {
-    if (typeof value === 'string' && PLACEHOLDER_PATTERN.test(value.trim())) diagnostics.error('PLACEHOLDER_ILLEGAL', path || '/', 'Use null plus an unknown record instead of a placeholder.');
+    if (typeof value === 'string' && PLACEHOLDER_PATTERN.test(value.trim()) && !isEnumValue(value, path, UNKNOWN_ENUM_PATHS)) diagnostics.error('PLACEHOLDER_ILLEGAL', path || '/', 'Use null plus an unknown record instead of a placeholder.');
     const key = path.split('/').at(-1) ?? '';
     if (SENSITIVE_KEY_PATTERN.test(key)) diagnostics.error('SENSITIVE_FIELD', path, 'Sensitive fields must not be persisted.');
   });

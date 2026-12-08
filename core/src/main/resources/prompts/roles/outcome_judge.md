@@ -13,7 +13,10 @@ Reply with one line of JSON and nothing else:
   exists, answered "no" or "it does not exist" from what was read, is done.
   A conversational message that needs no result is done.
 - partial: the reply gives only part of the requested result or finishes only
-  part of the action, and something requested is still missing.
+  part of the action, and something requested is still missing. A reply that
+  only says what will be done or what is being done — a plan, a promise, "已经
+  跑起来了", "下一步是…" — is partial: nothing requested has been delivered yet,
+  however confident it sounds.
 - not_possible: the reply says the requested result could not be obtained or
   the action could not be done: the feature, page, item or value was not
   found, not shown or unavailable, an error stopped it, or the reply only asks

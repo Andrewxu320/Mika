@@ -10,6 +10,7 @@
 | `scripts/render-map.mjs` | 只生成地图页(轨迹与风险点) | 单独重画地图时 |
 | `scripts/render-overview.mjs` | 只生成总览页 | 单独重做总览时 |
 | `scripts/diff-assessments.mjs` | 比较两次评估快照,列出变化 | 复查时对比上一版 |
-| `scripts/fetch-amap-route.mjs` | 走高德 Web 服务取路段几何,写进 `routes/`;要联网和 Key。停靠点没有坐标时加 `--geocode` 先补坐标(逐条校验,拿不准就跳过) | 需要地图轨迹时 |
+| `scripts/fetch-amap-route.mjs` | 走高德 Web 服务取路段几何,写进 `routes/`;要联网和 Key。停靠点没有坐标时加 `--geocode` 先补坐标(逐条校验,拿不准就跳过)。**部分路段没取到时退出码仍是 0**,输出里会写「部分完成」并列失败段:这时先往下走,要补就 `--leg <id>` 单独补那几段,不要整轮重跑 | 需要地图轨迹时 |
+| `scripts/fetch-elevation.mjs` | 用公开 DEM(Open Topo Data)给已有几何补海拔,写回 `routes/*.json` 的 `elevationsMeters` 和 `elevation.json` 摘要;要联网,不要 Key。默认每 400 米采样、中间线性内插 | 取到几何之后、评估之前 |
 
-`fetch-amap-route.mjs` 是唯一要联网的,Key 经 `secretEnv` 给:`secretEnv=["AMAP_KEY=amap"]`。
+`fetch-amap-route.mjs` 和 `fetch-elevation.mjs` 要联网,都要用户在设置里允许脚本联网。前者 Key 经 `secretEnv` 给:`secretEnv=["AMAP_KEY=amap"]`;后者公开服务,不要 Key。
