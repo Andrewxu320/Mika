@@ -8,7 +8,7 @@ Mika 的工具集按任务装配、静态已知:不用探测"有没有这个工�
 | `fetch_route` | `run_bundled_script` 跑 `fetch-amap-route.mjs`,Key 经 `secretEnv` 给 | 几何写进 `routes/` 才记 `available`;没 Key、没联网、401 → `unavailable` 或 `limited`,绝不画直线 |
 | `fetch_weather` | `web_read_page` 读预报页 | 城市级 → `limited`;读不到 → `unknown` |
 | `fetch_traffic_events` | 网页、微博、地方交警,以及 App 里的实地帖 | 只读到零散消息 → `limited`;没搜到不等于没封路 |
-| `fetch_elevation` | 无 | `unavailable`;不得由端点坐标反推剖面 |
+| `fetch_elevation` | `run_bundled_script` 跑 `fetch-elevation.mjs`(Open Topo Data 公开 DEM,不要 Key) | 写进 `routes/*.elevationsMeters` 且与几何等长才记 `available`;只补到部分路段记 `limited`;整段失败把原因写进 `capabilities`。DEM 是地表不是路面 |
 | `read_user_file` | 聊天附件落在 `/workspace/inbox/`,用 `read_file` | 读得到 → `available`;不在 → 把失败信息写进 `capabilities` |
 | `write_artifact` | `write_file` | `available`;导出另受下面那条闸门约束 |
 | `open_navigation` | 没有真正的交接 | `limited`:只能给出深链让用户自己点 |

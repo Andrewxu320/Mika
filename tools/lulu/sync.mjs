@@ -33,8 +33,9 @@ const SCRIPTS = [
   'render-bundle.mjs',
   'diff-assessments.mjs',
   'fetch-amap-route.mjs',
+  'fetch-elevation.mjs',
 ];
-const NEEDS_NETWORK = new Set(['fetch-amap-route.mjs']);
+const NEEDS_NETWORK = new Set(['fetch-amap-route.mjs', 'fetch-elevation.mjs']);
 
 const errors = [];
 const notes = [];

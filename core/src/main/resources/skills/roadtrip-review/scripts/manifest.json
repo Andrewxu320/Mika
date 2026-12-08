@@ -30,5 +30,13 @@
       "net"
     ],
     "network": true
+  },
+  {
+    "file": "scripts/fetch-elevation.mjs",
+    "runnable": true,
+    "needs": [
+      "net"
+    ],
+    "network": true
   }
 ]

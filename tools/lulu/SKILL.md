@@ -36,10 +36,15 @@ sites: []
 
 顺序上注意:**取几何会让修订前移**。如果这份行程已经评估过(`assessment.snapshotRef` 指向旧修订),取完必须在这次新修订上重新评估、更新快照,否则 `validate-trip` 会报 `SNAPSHOT_CONTEXT_MISMATCH`;更稳的做法是研究阶段先取几何,再评估。
 
+**海拔**用 `fetch-elevation.mjs` 补,数据来自公开 DEM(Open Topo Data),不要 Key,但要用户允许脚本联网。先有几何再跑:它只读 `routes/*.json`,把海拔写回同一个文件的 `elevationsMeters`(与几何等长),并在行程目录写 `elevation.json` 摘要(最高点、累计爬升/下降、采样间距、数据集)。默认每 400 米采一个样、中间按距离线性内插;已有海拔时跳过,`--force` 才重取。GCJ-02 到 WGS84 的换算脚本自己做,不要手工转。拿到以后把 `capabilities.fetch_elevation` 改成 `available`(只有部分段成功就 `limited`),用它记风险策略里的「海拔基线」:快速上升、过夜海拔、日累计爬升。
+
+**它是地表高程,不是路面**:隧道、桥梁、路堑都会和实际路面差一截(比如米拉山隧道会读成垭口高度)。报告里要写明这句,不要拿它当路面海拔。
+
 ## 容易出错的地方
 
 - **硬门在脚本里,不在你的判断里**:没跑 `validate-trip.mjs` 就交付,`share_file` 会以 `trip_not_validated`、`trip_not_valid` 拒绝;`manifest.json` 的 `tripRevision` 与 `trip.json` 对不上会以 `trip_artifacts_stale` 拒绝。改了行程就重新渲染。
 - 没有几何就**绝不画直线**,也不要说「路况正常」:检索不到封路通告不等于没有封路。
+- 海拔是 **DEM 地表高程,不是路面**:隧道、桥梁、路堑按地形算,报告里要写明;`elevation.json` 是中间证据,不是交付物,别拿去 `share_file`。
 - 门槛 `assessment.gate` 是 `blocked` 不一定是失败:交通事件这项常年 `unavailable`,如实写,别为了好看改成通过。
 - 地图瓦片是打开页面时由浏览器按需加载的,渲染本身不联网。
 - 用户给的 Key 只用 `secret_save` 存、只经 `secretEnv` 交给脚本:不写进 `trip.json`、报告或命令,也不 `read_file` 去读它。
